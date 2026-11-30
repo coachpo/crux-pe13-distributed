@@ -55,7 +55,7 @@ All published files:
 | --- | --- |
 | Signed ROM ZIP, its `.sha256` and `README.txt` | prereleases `crux-pe13-<build>-v<n>` of this repository |
 | Install TWRP `twrp-b-install.itb` and its `.sha256` | the tool Release named by `release_tag` in `config/install-twrp.json`; every ROM prerelease also attaches the one its manifest accepts |
-| `crux-uboot-boot.img`, `crux-uboot-recovery.img` | prereleases `crux-uboot-<commit>` of [coachpo/crux-uboot](https://github.com/coachpo/crux-uboot/releases) |
+| `crux-uboot-boot.img`, `crux-uboot-recovery.img` | the newest `crux-uboot-<commit>` prerelease of [coachpo/crux-uboot](https://github.com/coachpo/crux-uboot/releases); an older Recovery container lacks the boot security patch property, so a PE that has run from the Boot U-Boot cannot unlock its data when started from it |
 | Official `vbmeta.img` | the official MIUI fastboot package for crux (Xiaomi CDN) |
 
 ## What you need
@@ -230,7 +230,7 @@ There are three products, each built reproducibly from public source:
 | Product | Repository | Build |
 | --- | --- | --- |
 | PE ROM ZIP | this repository | GitHub Actions on standard runners (path A), or locally (path B) |
-| U-Boot Boot image and Recovery container | [coachpo/crux-uboot](https://github.com/coachpo/crux-uboot) | `tools/crux/build-images.sh` on Ubuntu 22.04 x86_64 or its workflow; CI and VM builds are byte-identical ([tools/crux/README.md](https://github.com/coachpo/crux-uboot/blob/master/tools/crux/README.md)) |
+| U-Boot Boot image and Recovery container | [coachpo/crux-uboot](https://github.com/coachpo/crux-uboot) | `tools/crux/build-images.sh` in the path B VM (below) or its workflow; CI and VM builds are byte-identical ([tools/crux/README.md](https://github.com/coachpo/crux-uboot/blob/master/tools/crux/README.md)) |
 | TWRP FIT (input of the install TWRP) | [coachpo/android_device_xiaomi_crux_twrp](https://github.com/coachpo/android_device_xiaomi_crux_twrp) | its scripts or workflow; CI and VM builds are byte-identical |
 
 The install TWRP is derived from that TWRP FIT with
