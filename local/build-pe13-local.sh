@@ -14,7 +14,9 @@
 # epoch. MARKER (default crux-pe13-local-BUILD_NUMBER) is baked into
 # /system/etc/crux-delivery-verification.txt. Private overlays keep the shared
 # PE and kernel checkouts unchanged. Each PATCH (VM path, -p1 from the PE
-# source root) is applied inside the overlay and copied into EVIDENCE_DIR. The
+# source root) is applied inside the overlay and copied into EVIDENCE_DIR; a
+# patch that touches only kernel/xiaomi/crux-pe-cepheus/ goes to the kernel
+# overlay, since GNU patch does not follow that symlink. The
 # fingerprint tail is the build number, as in the cloud freeze. Check the tree
 # first with crux-pe13-distributed/local/check_local_source.py: the build is
 # the same code as Actions only when every project matches its pin.
@@ -165,8 +167,18 @@ PY
             mkdir -- "$evidence/patches"
         fi
         for patch in "${patches[@]}"; do
-            patch --batch --forward --fuzz=0 -p1 --dry-run < "$patch"
-            patch --batch --forward --fuzz=0 -p1 < "$patch"
+            # GNU patch does not follow the kernel/xiaomi/crux-pe-cepheus
+            # symlink, so a kernel-only patch goes straight into the kernel overlay.
+            dir=. strip=1
+            if grep -q '^+++ b/kernel/xiaomi/crux-pe-cepheus/' "$patch"; then
+                if grep '^+++ ' "$patch" | grep -vq '^+++ b/kernel/xiaomi/crux-pe-cepheus/'; then
+                    echo "$patch mixes kernel and PE tree files" >&2
+                    exit 1
+                fi
+                dir=$kernel strip=4
+            fi
+            patch -d "$dir" --batch --forward --fuzz=0 -p"$strip" --dry-run < "$patch"
+            patch -d "$dir" --batch --forward --fuzz=0 -p"$strip" < "$patch"
             cp -- "$patch" "$evidence/patches/"
         done
         # A2 keeps the shared Make/build-tools checkouts official. Reproduce the
