@@ -100,7 +100,8 @@ outputs before deriving a key; matching task names or Git commits alone are not
 cache evidence. No build scalar or consumed source value is normalized away.
 
 The execution digest covers implementation/policy, excluding the two generated
-source-lock JSON documents. Their effective source contents remain hashed in
+source-lock JSON documents and the release-only TWRP pin
+`config/twrp-recovery.json`, which no native task reads. Their effective source contents remain hashed in
 each audited descriptor. A marker-only lock update therefore does not itself
 invalidate unrelated task keys; tasks that consume changed marker/build data
 still miss. The kernel owner gets a per-execution nonreuse value because current

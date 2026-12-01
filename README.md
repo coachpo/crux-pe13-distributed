@@ -65,7 +65,8 @@ entry); do not continue new code against older prepared stage artifacts.
 Verified source-layer reuse is governed by its byte contracts.
 
 The execution digest covers `scripts/*.py`, `.github/workflows/*.yml`,
-`.github/actions/**` and `config/*.json` except the source lock: changing any of
+`.github/actions/**` and `config/*.json` except the source lock and the
+release-only TWRP pin `config/twrp-recovery.json`: changing any of
 them makes every native task a miss on the next chain, a cold compile; duration depends on the admitted graph. Keep tools that A does not run out of those paths.
 
 ## Native-shard reuse

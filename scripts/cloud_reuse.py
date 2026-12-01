@@ -29,14 +29,19 @@ def file_digest(path):
     return result.hexdigest()
 
 
+# The source lock is hashed per task through its effective source contents; the
+# TWRP pin is read only by the release stage, after every native task.
+EXECUTION_DIGEST_EXCLUDED = frozenset({'cloud-source-manifest.json', 'twrp-recovery.json'})
+
+
 def execution_digest(root=ROOT):
-    """Pin execution implementation, not the bot commit or source-lock document."""
+    """Pin execution implementation, not the bot commit, source lock or release-only TWRP pin."""
     root = Path(root)
     paths = sorted(set(root.glob('scripts/*.py')) | set(root.glob('.github/workflows/*.yml'))
                    | set(root.glob('.github/actions/**/*')) | set(root.glob('config/*.json')))
     return digest([{'path': str(path.relative_to(root)), 'sha256': file_digest(path)}
                    for path in paths if path.is_file()
-                   and path.name != 'cloud-source-manifest.json'])
+                   and path.name not in EXECUTION_DIGEST_EXCLUDED])
 
 
 def identity_spec(spec):
