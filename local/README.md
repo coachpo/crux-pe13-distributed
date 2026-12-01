@@ -151,8 +151,12 @@ TWRP v7 FIT byte for byte with `SOURCE_DATE_EPOCH=1795607012`, its timestamp.
      another Android build concurrently.
    - The fingerprint tail is the build number (`BUILD_FINGERPRINT` as in the
      cloud freeze); `crux_zip.py prepare` refuses any other tail. A new identity
-     invalidates only `buildinfo.prop` and `vendor/build.prop`; the success stamp
-     is written only after system/vendor properties match the build number.
+     invalidates only the generated identities without an effective dependency
+     on it (`buildinfo.prop`, the partition and ramdisk `build.prop` files of
+     `sysprop.mk`, and `misc_info.txt` with its AVB fingerprint arguments); the
+     success stamp is written only after every partition property, Recovery's
+     `prop.default` and, for `aosp_pe_crux`, the target-files AVB arguments carry
+     the build number and fingerprint.
    - Copy the captured log to `<evidence>/build.log`.
    - After sepolicy, privileged app or native module changes, first run
      `m selinux_policy sepolicy.recovery <modules>` in a throwaway overlay

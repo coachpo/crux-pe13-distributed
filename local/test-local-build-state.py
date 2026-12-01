@@ -65,39 +65,93 @@ class CacheTests(unittest.TestCase):
                 state.initialize(cache, seed)
         self.assertFalse((cache / state.NAME).exists())
 
+    # Generated identities that a resumed 2026120105 build left at the previous
+    # build number, plus the order-only buildinfo.prop.
+    STALE_IDENTITIES = tuple("target/product/crux/" + path for path in (
+        "obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop",
+        "vendor/build.prop", "vendor/odm/etc/build.prop", "vendor/vendor_dlkm/etc/build.prop",
+        "vendor/odm_dlkm/etc/build.prop", "system/system_ext/etc/build.prop",
+        "system/system_dlkm/etc/build.prop", "ramdisk/system/etc/ramdisk/build.prop", "misc_info.txt"))
+    PE_MISC_INFO = ("target/product/crux/obj/PACKAGING/target_files_intermediates/"
+                    "aosp_pe_crux-target_files-{}/META/misc_info.txt")
+
+    @staticmethod
+    def fingerprint(build):
+        return f"Xiaomi/crux/crux:13/TQ3A.230901.001.B1/{build}:userdebug/test-keys"
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def write_built_identity(self, out, build, stale=None):
+        self.write(out / "target/product/crux/build_fingerprint.txt", self.fingerprint(build) + "\n")
+        for relative in state.BUILT_PROPERTIES:
+            number = stale if relative.endswith("odm/etc/build.prop") and stale else build
+            self.write(out / relative, f"ro.x.build.fingerprint={self.fingerprint(number)}\n"
+                       f"ro.x.build.version.incremental={number}\n"
+                       "ro.build.version.preview_sdk_fingerprint=REL\n")
+
+    def write_misc_info(self, path, build):
+        self.write(path, f"avb_boot_add_hash_footer_args=--prop com.android.build.boot.os_version:13 "
+                   f"--prop com.android.build.boot.fingerprint:{self.fingerprint(build)}\n"
+                   f"avb_dtbo_add_hash_footer_args=--prop com.android.build.dtbo.fingerprint:{self.fingerprint(build)}\n")
+
     def test_identity_refresh_repairs_seed_but_preserves_same_build_and_objects(self):
         cache, out = state.initialize(self.root / "cache")
         (out / "soong").mkdir()
         (out / "soong/build_number.txt").write_text("2026110901")
         (out / "build_date.txt").write_text("12345")
         (out / "object.o").write_text("compiled")
-        for relative in state.IDENTITY_OUTPUTS:
-            path = out / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("stale 2026110803")
+        for relative in self.STALE_IDENTITIES:
+            self.write(out / relative, "stale 2026110803")
         record = self.root / "refresh.json"
         self.assertEqual(state.prepare_build(cache, "2026110901", "99999", record), "12345")
-        self.assertEqual(json.loads(record.read_text())["invalidated"], list(state.IDENTITY_OUTPUTS))
+        self.assertEqual(set(json.loads(record.read_text())["invalidated"]), set(self.STALE_IDENTITIES))
+        self.assertFalse(any((out / relative).exists() for relative in self.STALE_IDENTITIES))
         self.assertEqual((out / "object.o").read_text(), "compiled")
-        for relative, prefix in (("target/product/crux/system/build.prop", "ro.build.version.incremental="),
-                                 ("target/product/crux/vendor/build.prop", "ro.vendor.build.version.incremental=")):
-            path = out / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(prefix + "2026110901\n")
-        state.complete_build(cache, "2026110901")
+        self.write_built_identity(out, "2026110901")
+        state.complete_build(cache, "2026110901", "aosp_crux")
         self.assertEqual(state.prepare_build(cache, "2026110901", "99999", record), "12345")
         self.assertEqual(json.loads(record.read_text())["invalidated"], [])
         self.assertTrue((out / "target/product/crux/vendor/build.prop").exists())
         self.assertEqual(state.prepare_build(cache, "2026110902", "99999"), "99999")
 
+    def test_stamp_without_current_identity_outputs_refreshes_same_build(self):
+        cache, out = state.initialize(self.root / "cache")
+        (out / "soong").mkdir()
+        (out / "soong/build_number.txt").write_text("2026120105")
+        (out / "build_date.txt").write_text("12345")
+        # Stamp written by the earlier check, which covered system/vendor only.
+        (cache / state.SUCCESS).write_text(json.dumps({"build": "2026120105", "epoch": "12345"}))
+        odm = out / "target/product/crux/vendor/odm/etc/build.prop"
+        self.write(odm, "ro.odm.build.version.incremental=2026120104\n")
+        self.assertEqual(state.prepare_build(cache, "2026120105", "99999"), "12345")
+        self.assertFalse(odm.exists())
+
     def test_wrong_built_identity_cannot_mark_cache_successful(self):
         cache, out = state.initialize(self.root / "cache")
-        prop = out / "target/product/crux/system/build.prop"
-        prop.parent.mkdir(parents=True)
-        prop.write_text("ro.build.version.incremental=old\n")
-        with self.assertRaisesRegex(ValueError, "built properties"):
-            state.complete_build(cache, "2026110901")
+        self.write_built_identity(out, "2026110901", stale="2026110803")
+        with self.assertRaisesRegex(ValueError, "odm/etc/build.prop"):
+            state.complete_build(cache, "2026110901", "aosp_crux")
+        self.write_built_identity(out, "2026110803")
+        with self.assertRaisesRegex(ValueError, "build fingerprint"):
+            state.complete_build(cache, "2026110901", "aosp_crux")
         self.assertFalse((cache / state.SUCCESS).exists())
+
+    def test_stock_abl_success_requires_fresh_target_files_avb_fingerprints(self):
+        cache, out = state.initialize(self.root / "cache")
+        (out / "build_date.txt").write_text("12345")
+        self.write_built_identity(out, "2026120105")
+        misc_info = out / self.PE_MISC_INFO.format("2026120105")
+        with self.assertRaises(FileNotFoundError):
+            state.complete_build(cache, "2026120105", "aosp_pe_crux")
+        self.write_misc_info(misc_info, "2026120104")
+        with self.assertRaisesRegex(ValueError, "META/misc_info.txt"):
+            state.complete_build(cache, "2026120105", "aosp_pe_crux")
+        self.assertFalse((cache / state.SUCCESS).exists())
+        self.write_misc_info(misc_info, "2026120105")
+        state.complete_build(cache, "2026120105", "aosp_pe_crux")
+        self.assertEqual(json.loads((cache / state.SUCCESS).read_text())["build"], "2026120105")
 
     @unittest.skipUnless(sys.platform == "linux", "GNU reflink and private mount fixture runs in cruxbuild")
     def test_clone_and_private_mapping_preserve_original_backing_files(self):

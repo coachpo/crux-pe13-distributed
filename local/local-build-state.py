@@ -4,12 +4,31 @@ import argparse
 import getpass
 import json
 from pathlib import Path
+import re
 import subprocess
 
 NAME = "local-build-cache.json"
 SUCCESS = "local-build-success.json"
-IDENTITY_OUTPUTS = ("target/product/crux/obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop",
-                    "target/product/crux/vendor/build.prop")
+PRODUCTS = ("aosp_crux", "aosp_pe_crux")
+PRODUCT_OUT = "target/product/crux/"
+# sysprop.mk's build-properties rule reads the fingerprint, build number and
+# date from files at recipe time without depending on them. product/etc/build.prop
+# uses the same rule but carries no common identity properties on this pre-R device.
+PARTITION_PROPERTIES = tuple(PRODUCT_OUT + path for path in (
+    "vendor/build.prop", "vendor/odm/etc/build.prop", "vendor/vendor_dlkm/etc/build.prop",
+    "vendor/odm_dlkm/etc/build.prop", "system/system_ext/etc/build.prop",
+    "system/system_dlkm/etc/build.prop", "ramdisk/system/etc/ramdisk/build.prop"))
+IDENTITY_OUTPUTS = (
+    # Build number/date are order-only prerequisites; system/build.prop follows it.
+    PRODUCT_OUT + "obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop",
+    *PARTITION_PROPERTIES,
+    # No prerequisites at all. Its AVB footer arguments hold the expanded
+    # fingerprint that add_img_to_target_files signs into the OTA images.
+    PRODUCT_OUT + "misc_info.txt")
+BUILT_PROPERTIES = (PRODUCT_OUT + "system/build.prop", *PARTITION_PROPERTIES,
+                    PRODUCT_OUT + "recovery/root/prop.default")
+PROPERTY_IDENTITY = re.compile(r"^[\w.]+\.build\.(version\.incremental|fingerprint)=(.*)$", re.M)
+AVB_FINGERPRINT = re.compile(r"\bcom\.android\.build\.\w+\.fingerprint:(\S+)")
 
 
 def read(state):
@@ -79,11 +98,13 @@ def prepare_build(cache, build, now, record=None):
              and date.exists() and date.read_text().strip().isdigit() else str(now))
     success = json.loads((cache / SUCCESS).read_text()) if (cache / SUCCESS).exists() else {}
     removed = []
-    if success.get("build") != build or success.get("epoch") != epoch:
-        # sysprop.mk uses order-only build_number/date dependencies for buildinfo
-        # and no fingerprint dependency for vendor/build.prop. Invalidate only
-        # these two generated identities; system props, Recovery and images are
-        # their ordinary downstream targets. Never clean compilation objects.
+    # A stamp vouches only for the identity outputs it was checked against.
+    if (success.get("build"), success.get("epoch"), success.get("identity_outputs")) != (
+            build, epoch, list(IDENTITY_OUTPUTS)):
+        # Invalidate only the generated identities that lack an effective
+        # dependency on the build identity; system/build.prop, Recovery prop.default, ramdisks,
+        # images and target-files are their ordinary downstream targets.
+        # Never clean compilation objects.
         for relative in IDENTITY_OUTPUTS:
             path = out / relative
             if path.exists():
@@ -95,15 +116,31 @@ def prepare_build(cache, build, now, record=None):
     return epoch
 
 
-def complete_build(cache, build):
+def check_identity(out, relative, build, fingerprint):
+    text = (out / relative).read_text()
+    found = [(value, build if kind == "version.incremental" else fingerprint)
+             for kind, value in PROPERTY_IDENTITY.findall(text)]
+    found += [(value, fingerprint) for value in AVB_FINGERPRINT.findall(text)]
+    if not found or any(value != expected for value, expected in found):
+        raise ValueError("built properties do not match requested identity: " + relative)
+
+
+def complete_build(cache, build, product):
     cache, _ = read(cache)
     out = cache / "android-out"
-    for relative, prefix in (("target/product/crux/system/build.prop", "ro.build.version.incremental="),
-                             ("target/product/crux/vendor/build.prop", "ro.vendor.build.version.incremental=")):
-        if prefix + build not in (out / relative).read_text().splitlines():
-            raise ValueError("built properties do not match requested identity: " + relative)
+    fingerprint = (out / PRODUCT_OUT / "build_fingerprint.txt").read_text().strip()
+    if f"/{build}:" not in fingerprint:
+        raise ValueError("build fingerprint does not carry the requested build number")
+    checked = list(BUILT_PROPERTIES)
+    if product == "aosp_pe_crux":
+        # The OTA images are signed again from the target-files' own copy.
+        checked.append(f"{PRODUCT_OUT}obj/PACKAGING/target_files_intermediates/"
+                       f"{product}-target_files-{build}/META/misc_info.txt")
+    for relative in checked:
+        check_identity(out, relative, build, fingerprint)
     (cache / SUCCESS).write_text(json.dumps({"build": build,
-                                           "epoch": (out / "build_date.txt").read_text().strip()}) + "\n")
+                                           "epoch": (out / "build_date.txt").read_text().strip(),
+                                           "identity_outputs": list(IDENTITY_OUTPUTS)}) + "\n")
 
 
 def main():
@@ -126,6 +163,7 @@ def main():
     complete = commands.add_parser("complete-build")
     complete.add_argument("state")
     complete.add_argument("build")
+    complete.add_argument("product", choices=PRODUCTS)
     args = parser.parse_args()
     if args.operation == "init":
         print(initialize(args.state, args.seed_from, args.logical_out)[1])
@@ -134,7 +172,7 @@ def main():
     elif args.operation == "prepare-build":
         print(prepare_build(args.state, args.build, args.now, args.record))
     elif args.operation == "complete-build":
-        complete_build(args.state, args.build)
+        complete_build(args.state, args.build, args.product)
     else:
         argv = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not argv:

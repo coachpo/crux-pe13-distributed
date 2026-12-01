@@ -205,6 +205,6 @@ PY
             m bootimage recoveryimage systemimage vendorimage simg2img -j14
         fi
         test "$(cat "$OUT_DIR/soong/build_number.txt")" = "$build"
-        python3 "$(dirname "$script")/local-build-state.py" complete-build "$state" "$build"
+        python3 "$(dirname "$script")/local-build-state.py" complete-build "$state" "$build" "$product"
         ;;
 esac
