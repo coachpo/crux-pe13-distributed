@@ -6,19 +6,23 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import subprocess
+import zipfile
 
 import assemble_dev
 import cloud_artifacts
 import cloud_schedule
+import ota_delivery
 
 
-BUILD_ID = 'TQ3A.230901.001.B1'
-PRODUCT = 'aosp_crux'
+BUILD_ID = ota_delivery.BUILD_ID
+PRODUCT = ota_delivery.PRODUCT
 VARIANT = 'userdebug'
-GOALS = ['bootimage', 'recoveryimage', 'systemimage', 'vendorimage']
+GOALS = ota_delivery.GOALS
 STATIC_BUILDINFO = {
     'TARGET_BUILD_TYPE': 'userdebug',
     'TARGET_BUILD_FLAVOR': 'aosp_crux-userdebug',
@@ -28,9 +32,6 @@ STATIC_BUILDINFO = {
     'PLATFORM_VERSION': '13',
     'BUILD_VERSION_TAGS': 'release-keys',
 }
-SOURCE_CONTRACT = (Path(__file__).resolve().parents[1]
-                   / 'references/pe13-boot-contracts/source-declarative-boot-contract.json')
-
 
 class AssembleError(ValueError):
     pass
@@ -148,6 +149,9 @@ def derive_identity(context: dict) -> dict:
             'ro.system.build.version.incremental': build_number,
             'ro.system.build.fingerprint': fingerprint,
             'ro.system.build.date.utc': str(build_datetime),
+            'ro.product.system.name': PRODUCT,
+            'ro.adb.secure': '1',
+            'persist.sys.usb.config': 'none',
         },
         'branding_keys': dict(branding),
         'frontend_thumbprint': thumbprint,
@@ -198,46 +202,20 @@ def derive_source_selection(context: dict, manifest_path: Path | None = None) ->
 def required_exports(context: dict) -> tuple[dict[str, str], set[str]]:
     out = Path(context['out_root'])
     product = out / 'target/product/crux'
-    kernel = product / 'obj/KERNEL_OBJ'
-    qcom = kernel / 'arch/arm64/boot/dts/qcom'
-    required = {
-        out / 'soong/build_number.txt', product / 'build_fingerprint.txt',
-        product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop',
-        *(product / (name + '.img') for name in ('boot', 'recovery', 'system', 'vendor')),
-        kernel,
-    }
-    kernel_children = {
-        kernel / 'arch/arm64/boot/Image', kernel / 'vmlinux', kernel / 'System.map', kernel / '.config',
-        *(qcom / (name + '.dtb') for name in ('sm8150', 'sm8150-v2', 'sm8150p', 'sm8150p-v2')),
-    }
-    optional = {
-        product / 'ramdisk.img', product / 'ramdisk-recovery.img',
-        kernel / 'include/config/kernel.release',
-        qcom / 'crux-sm8150-overlay.dtbo',
-        product / 'dtbo.img',
-    }
+    build = context['build_number']
+    ota = str(product / ota_delivery.ota_name(build))
+    target_files = str(ota_delivery.target_files_path(product, build))
+    required = {ota, target_files, str(out / 'soong/build_number.txt'),
+                str(product / 'build_fingerprint.txt'),
+                str(product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop')}
     exports = context.get('assembly_exports')
-    if not isinstance(exports, dict) or not exports:
-        raise AssembleError('Context has no assembly output-owner map')
-    normalized = {}
-    for path, owner in exports.items():
-        if not isinstance(path, str) or not Path(path).is_absolute() or not isinstance(owner, str):
-            raise AssembleError('Assembly output-owner map must map absolute paths to shard IDs')
-        normalized[str(Path(path))] = owner
-    missing = {str(path) for path in required} - normalized.keys()
-    if missing:
-        raise AssembleError('Fresh plan omits required assembly exports: ' + ', '.join(sorted(missing)))
-    kernel_owner = normalized[str(kernel)]
-    for path in kernel_children:
-        key = str(path)
-        owner = normalized.setdefault(key, kernel_owner)
-        if owner != kernel_owner:
-            raise AssembleError('Kernel child is not owned by the KernelRoot producer: ' + key)
-    permitted = {str(path) for path in required | kernel_children | optional}
-    extras = set(normalized) - permitted
-    if extras:
-        raise AssembleError('Unexpected assembly exports outside the reviewed role set: ' + ', '.join(sorted(extras)))
-    return normalized, {owner for owner in normalized.values()}
+    if not isinstance(exports, dict) or set(exports) != required:
+        raise AssembleError('Context does not name exactly the required OTA assembly exports')
+    if any(not isinstance(owner, str) or owner not in context['tasks'] for owner in exports.values()):
+        raise AssembleError('Assembly output owner is outside the accepted plan')
+    if exports[ota] != exports[target_files]:
+        raise AssembleError('OTA and extracted target-files must have one packaging task')
+    return exports, set(exports.values())
 
 
 def _fresh_binding(context: dict) -> dict:
@@ -398,26 +376,13 @@ def admit_producers(context: dict, staging: Path, downloader=_download,
         spec = specs_by_owner.get(owner, {}).get(path)
         if spec is None:
             raise AssembleError('Declared output owner receipt does not own path: ' + path)
-        expected_type = 'directory' if path.endswith('/obj/KERNEL_OBJ') else 'file'
-        if spec.get('type') != expected_type or (expected_type == 'file' and spec.get('size', 0) <= 0):
+        if spec.get('type') != 'file' or type(spec.get('size')) is not int or spec['size'] <= 0:
             raise AssembleError('Assembly output has unexpected type/size: ' + path)
-    kernel_root = next(path for path in exports if path.endswith('/obj/KERNEL_OBJ'))
-    kernel_owner = exports[kernel_root]
-    for path in exports:
-        if path.startswith(kernel_root + '/') and exports[path] != kernel_owner:
-            raise AssembleError('Kernel output is not owned by the KernelRoot producer: ' + path)
-    raw_overlay = kernel_root + '/arch/arm64/boot/dts/qcom/crux-sm8150-overlay.dtbo'
-    product_dtbo = str(Path(context['out_root']) / 'target/product/crux/dtbo.img')
-    raw_owned = raw_overlay in specs_by_owner[kernel_owner]
-    product_owned = (product_dtbo in exports
-                     and product_dtbo in specs_by_owner[exports[product_dtbo]])
-    if not (raw_owned or product_owned):
-        raise AssembleError('Fresh producer artifacts contain neither raw Crux overlay nor product DTBO image')
     return bindings, output_root
 
 
 def assemble(context_path: Path, output: Path, staging: Path, downloader=_download,
-             assembler=assemble_dev.assemble, manifest_path: Path | None = None) -> dict:
+             assembler=assemble_dev.assemble, manifest_path: Path | None = None, forbidden=()) -> dict:
     context = json.loads(Path(context_path).read_text())
     staging, output = Path(staging), Path(output)
     if staging.exists() and any(staging.iterdir()):
@@ -425,22 +390,12 @@ def assemble(context_path: Path, output: Path, staging: Path, downloader=_downlo
     staging.mkdir(parents=True, exist_ok=True)
     identity = derive_identity(context)
     source_selection = derive_source_selection(context, manifest_path)
-    source_contract = SOURCE_CONTRACT
-    if not source_contract.is_file():
-        raise AssembleError('Missing fresh source-declarative boot contract: ' + str(source_contract))
-    source_contract_pin = {'path': str(source_contract), 'sha256': hashlib.sha256(source_contract.read_bytes()).hexdigest()}
-    source_selection['fit_source_contract'] = source_contract_pin
-    identity_path = staging / 'fresh-identity.json'
-    source_selection_path = staging / 'fresh-source-selection.json'
-    identity_path.write_text(json.dumps(identity, indent=2, sort_keys=True) + '\n')
-    source_selection_path.write_text(json.dumps(source_selection, indent=2, sort_keys=True) + '\n')
     bindings, dependency_root = admit_producers(context, staging, downloader, manifest_path)
     try:
-        receipt = assembler(bindings, dependency_root, output, identity_path,
-                            context['build_number'], source_selection, source_contract=source_contract)
+        receipt = assembler(bindings, dependency_root, output, context, identity, source_selection, forbidden)
         if receipt.get('status') != 'success':
             raise AssembleError('Fresh assembly gates failed: ' + str(receipt.get('error', 'unknown error')))
-    except (AssembleError, ValueError) as error:
+    except (ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         reused_tasks = []
         if context.get('reuse_policy') is not None:
             for task_id in sorted(context['tasks']):
@@ -465,12 +420,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--staging', required=True)
     args = parser.parse_args(argv)
     try:
-        receipt = assemble(Path(args.context), Path(args.output), Path(args.staging))
-    except (AssembleError, OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        forbidden = tuple(line for line in os.environ.get('CRUX_FORBID_TEXT', '').splitlines() if line)
+        if not forbidden:
+            raise AssembleError('CRUX_FORBID_TEXT is missing or empty')
+        receipt = assemble(Path(args.context), Path(args.output), Path(args.staging), forbidden=forbidden)
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         print('cloud_assemble: ' + str(error), file=sys.stderr)
         return 1
-    print(json.dumps({'status': receipt['status'], 'delivery': receipt.get('delivery'),
-                      'assets': len(receipt.get('assets', {}))}, sort_keys=True))
+    print(json.dumps({'status': receipt['status'], 'ota': receipt['ota']}, sort_keys=True))
     return 0
 
 

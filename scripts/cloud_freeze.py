@@ -12,8 +12,9 @@ import subprocess
 import threading
 import time
 
+from ota_delivery import GOALS
 
-IMAGES = ("bootimage", "recoveryimage", "systemimage", "vendorimage")
+
 GOGC_MARKER = "// CRUX_HOSTED_FREEZE_GOGC: env -i otherwise drops the runner setting."
 GOGC_INSERTION = '''\n\t// CRUX_HOSTED_FREEZE_GOGC: env -i otherwise drops the runner setting.\n\tif gogc := os.Getenv("CRUX_SOONG_GOGC"); gogc != "" {\n\t\tinvocationEnv["GOGC"] = gogc\n\t}\n'''
 EXPECTED_GRAPHS = (
@@ -109,7 +110,7 @@ def build_command() -> list[str]:
     shell = (
         "set -e; source build/envsetup.sh >/dev/null; "
         "lunch aosp_crux-userdebug >/dev/null; "
-        "m --skip-ninja " + " ".join(IMAGES) + " -j4"
+        "m --skip-ninja " + " ".join(GOALS) + " -j4"
     )
     return ["/usr/bin/time", "-v", "bash", "-c", shell]
 

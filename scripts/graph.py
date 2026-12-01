@@ -1543,7 +1543,7 @@ class Graph:
         return contracts
 
     def shard(self, targets, destination, max_actions=4000, max_parallel=20, export=True, out_root=None,
-              partition_profile=None):
+              partition_profile=None, extra_exports=()):
         """Pack DAG frontiers into waves; dependencies inside a job stay local.
 
         Phony aliases are expanded when scheduling and preserved inside each
@@ -1806,7 +1806,9 @@ class Graph:
                             for path,relation in record['deps'] if relation == 'validation'}
         for path in validation_outputs:
             terminals.update(terminal_files(path))
-        for path in terminals:
+        if any(path not in producers or producers[path] not in actions for path in extra_exports):
+            raise ValueError('Requested assembly export is not produced by the selected graph')
+        for path in terminals | set(extra_exports):
             required_exports[assignments[producers[path]]].add(path)
         for wave in waves:
             for job in wave:

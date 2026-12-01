@@ -32,8 +32,7 @@ def resolve(context, task_id, output, staging, environment=None):
         cloud_build_plan.validate_receipt(context, receipt, dep)
         receipts[dep] = receipt
     runtime = cloud_reuse.runtime_identity(task['reuse_descriptor'], environment)
-    kernel = context['out_root'] + '/target/product/crux/obj/KERNEL_OBJ'
-    if context.get('assembly_exports', {}).get(kernel) == task_id:
+    if context.get('kernel_producer') == task_id:
         # mkcompile_h reads date/whoami/hostname outside Ninja's declared files.
         # Preserve the current kernel behavior instead of reusing stale values.
         runtime['untracked_kernel_identity'] = context['execution_id']

@@ -4,7 +4,7 @@ This is a **local diagnostic** for the maintainer's code changes, not a
 supported build path for others (see the [guide](../docs/guide.md#building)),
 an Actions runner or a publication input.
 It calls the existing `scripts/worker.py`; it does not implement another
-compiler, cache-adoption path, dependency-export policy or signing interface.
+compiler, cache-adoption path, dependency-export policy or OTA packager.
 Do not register it as a self-hosted runner.
 
 ## Execution boundary
@@ -126,7 +126,7 @@ Locally prepared inputs use a distinct context, not invented GitHub run IDs:
   `depends_on`, category, `extra_exports`, `local_runtime_targets` and
   `runtime_inputs` as applicable;
 - `reuse_policy.execution_digest` of the current production implementation and
-  the existing `kernel_source_alias` / `assembly_exports` for a kernel replay.
+  `kernel_source_alias` and `kernel_producer` for a kernel replay.
 
 The execution digest binds current implementation bytes, including uncommitted
 candidate changes; the reference/base commit is not a claim that those bytes
@@ -142,51 +142,46 @@ exactly, and its real production receipt is validated without modifying it.
 Changed cuts/pins do not qualify: replay the needed predecessor chain instead.
 
 Run graph/contract and targeted tests first, then actual cold high-risk tasks
-and the entire boot/Recovery/system/vendor packaging chain. Expand to the full
+and the complete target-files and OTA packaging chain. Expand to the full
 dependency chain when those boundaries change. Only after this local preflight
 passes should a new engineering-change cloud acceptance be started. This is
 not a runtime dependency of unattended nightly: A remains independent of the
 Mac, OrbStack and local outputs. GitHub's native runner,
-artifact service, permissions, install-key signing and Release still require
+artifact service, permissions and Release still require
 separate authorized hosted validation.
 
 Every result is `diagnostic_only: true`, has local provenance and lacks GitHub
 execution/fresh-build/reuse identities. Production admission explicitly rejects
 diagnostic receipts. No local output may be uploaded as an A build input or
-published; there is no production-key or Release command in this entry.
+published; there is no Release command in this entry.
 
-## Complete unsigned packaging check
+## Complete OTA packaging check
 
-After the cold boot, Recovery/vendor and system tasks pass, `prepare-assembly`
-selects the exact producer set from the existing assembly owner map. Supply the
-same source-lock JSON used for their context and explicit LOCAL image-producer
-overrides. Keep the kernel Image/DT/symbol producer and derived inputs paired:
-a separately replayed kernel is not interchangeable with a different producer's
-kernel-copy/overlay artifacts merely because the source commit matches.
+After all required cold predecessors have passed, replay the packaging task
+that owns both the Android target-files ZIP and `aosp_crux-ota-<build>.zip`.
+Use `prepare-assembly` with every owner in the context's `assembly_exports`
+and the same source lock. Use the actual IDs in the plan: the example labels
+below stand for the OTA packaging and identity owners, not fixed slots.
 
 ```sh
 python3 local_replay/replay.py prepare-assembly \
   --context /absolute/inputs/context.json \
-  --source-manifest /absolute/inputs/cloud-source-manifest.json \
-  --dependency-root /absolute/inputs \
-  --dependency w005-s002 local /absolute/diagnostics/boot-result/native \
-  --dependency w006-s001 local /absolute/diagnostics/recovery-result/native \
-  --dependency w007-s000 local /absolute/diagnostics/system-result/native \
+  --source-manifest /absolute/inputs/source-manifest.json \
+  --dependency OTA_TASK local /absolute/diagnostics/ota-task/native \
+  --dependency IDENTITY_TASK local /absolute/diagnostics/identity-task/native \
   --output /absolute/diagnostics/assembly-input.json
 python3 local_replay/replay.py run \
   --input /absolute/diagnostics/assembly-input.json \
   --output /absolute/diagnostics/assembly-result
 ```
 
-The shown IDs belong to the measured W10 plan; select actual owners for another
-plan. This new container restores only full declared OUT producer archives,
-without a PE SOURCE mount. It calls existing identity/property/AVB/ramdisk gates,
-the paired-source FIT recipe, the installer tests and static cross-build, and
-`crux_zip.prepare`. Installer build state and its existing disposable test
-fixtures live only in the container. The adapter does not call the delivery
-`sign`/`finalize` interfaces. `unsigned-payload/` is the existing pre-signing
-staging object, **not an unsigned update format or an installable ZIP**; the
-result is marked `signed: false`, `installable: false`, and cannot be used as a
-production admission receipt or uploaded as an A input.
+The assembly container mounts no PE source. It restores only declared archives
+and calls the production OTA gate: testkey signature, metadata, partition-write
+contract, actual OTA image properties, AVB identity and installed files. The
+private forbidden-text inputs are not mounted; the report records zero private
+rules and does not replace the hosted privacy check. No local assembly is a
+publication receipt. Record preparation duration, actual task count, waves and
+worker resource samples (including disk before/after); fixture or B numbers do
+not establish the standard-runner disk peak.
 
 Targeted checks: `python3 -m unittest tests.test_local_candidate tests.test_local_replay`.

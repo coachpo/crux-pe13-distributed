@@ -73,7 +73,7 @@ class CacheTests(unittest.TestCase):
         "vendor/odm_dlkm/etc/build.prop", "system/system_ext/etc/build.prop",
         "system/system_dlkm/etc/build.prop", "ramdisk/system/etc/ramdisk/build.prop", "misc_info.txt"))
     PE_MISC_INFO = ("target/product/crux/obj/PACKAGING/target_files_intermediates/"
-                    "aosp_pe_crux-target_files-{}/META/misc_info.txt")
+                    "aosp_crux-target_files-{}/META/misc_info.txt")
 
     @staticmethod
     def fingerprint(build):
@@ -110,7 +110,8 @@ class CacheTests(unittest.TestCase):
         self.assertFalse(any((out / relative).exists() for relative in self.STALE_IDENTITIES))
         self.assertEqual((out / "object.o").read_text(), "compiled")
         self.write_built_identity(out, "2026110901")
-        state.complete_build(cache, "2026110901", "aosp_crux")
+        self.write_misc_info(out / self.PE_MISC_INFO.format("2026110901"), "2026110901")
+        state.complete_build(cache, "2026110901")
         self.assertEqual(state.prepare_build(cache, "2026110901", "99999", record), "12345")
         self.assertEqual(json.loads(record.read_text())["invalidated"], [])
         self.assertTrue((out / "target/product/crux/vendor/build.prop").exists())
@@ -132,10 +133,10 @@ class CacheTests(unittest.TestCase):
         cache, out = state.initialize(self.root / "cache")
         self.write_built_identity(out, "2026110901", stale="2026110803")
         with self.assertRaisesRegex(ValueError, "odm/etc/build.prop"):
-            state.complete_build(cache, "2026110901", "aosp_crux")
+            state.complete_build(cache, "2026110901")
         self.write_built_identity(out, "2026110803")
         with self.assertRaisesRegex(ValueError, "build fingerprint"):
-            state.complete_build(cache, "2026110901", "aosp_crux")
+            state.complete_build(cache, "2026110901")
         self.assertFalse((cache / state.SUCCESS).exists())
 
     def test_stock_abl_success_requires_fresh_target_files_avb_fingerprints(self):
@@ -144,13 +145,13 @@ class CacheTests(unittest.TestCase):
         self.write_built_identity(out, "2026120105")
         misc_info = out / self.PE_MISC_INFO.format("2026120105")
         with self.assertRaises(FileNotFoundError):
-            state.complete_build(cache, "2026120105", "aosp_pe_crux")
+            state.complete_build(cache, "2026120105")
         self.write_misc_info(misc_info, "2026120104")
         with self.assertRaisesRegex(ValueError, "META/misc_info.txt"):
-            state.complete_build(cache, "2026120105", "aosp_pe_crux")
+            state.complete_build(cache, "2026120105")
         self.assertFalse((cache / state.SUCCESS).exists())
         self.write_misc_info(misc_info, "2026120105")
-        state.complete_build(cache, "2026120105", "aosp_pe_crux")
+        state.complete_build(cache, "2026120105")
         self.assertEqual(json.loads((cache / state.SUCCESS).read_text())["build"], "2026120105")
 
     @unittest.skipUnless(sys.platform == "linux", "GNU reflink and private mount fixture runs in cruxbuild")

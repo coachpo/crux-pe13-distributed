@@ -1,5 +1,5 @@
-name: Publish a verified PE13 flashable ZIP
-run-name: ZIP ${{ inputs.operation }} ${{ inputs.tag || '(next version)' }} from assembly ${{ inputs.assembly_run }}
+name: Publish a verified PE13 standard OTA
+run-name: OTA ${{ inputs.operation }} ${{ inputs.tag || '(next version)' }} from assembly ${{ inputs.assembly_run }}
 
 on:
   workflow_dispatch:
@@ -19,18 +19,13 @@ on:
         default: preflight
         type: choice
         options: [preflight, draft, publish, release]
-      signature:
-        description: Offline P-256 signature of the payload's crux-install.txt (128 hex digits); empty signs it in the install-signing environment
-        required: false
-        default: ''
-        type: string
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: standard-zip-release
+  group: standard-ota-release
   cancel-in-progress: false
 
 env:
@@ -40,44 +35,20 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # The only job that sees the install key: no third-party action, no upload,
-  # and nothing but the 128-hex-digit signature leaves it.
-  sign:
-    if: github.ref == 'refs/heads/main' && inputs.signature == ''
-    environment: install-signing
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    outputs:
-      signature: ${{ steps.sign.outputs.signature }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Bind assembly code before accessing the signing key
-        run: python3 scripts/pipeline_code.py --run "$ASSEMBLY_RUN"
-      - name: Sign the assembly's install manifest
-        id: sign
-        env:
-          CRUX_INSTALL_SIGNING_KEY: ${{ secrets.CRUX_INSTALL_SIGNING_KEY }}
-        run: python3 scripts/release_sign.py --assembly-run "$ASSEMBLY_RUN" --github-output "$GITHUB_OUTPUT"
-
   preflight:
-    needs: sign
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'preflight' && (needs.sign.result == 'success' || inputs.signature != '') }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.operation == 'preflight' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
-    env:
-      SIGNATURE: ${{ inputs.signature || needs.sign.outputs.signature }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Bind assembly to this pipeline revision
         run: python3 scripts/pipeline_code.py --run "$ASSEMBLY_RUN"
-      - name: Verify the assembly payload and the signed ZIP without release writes
+      - name: Verify the OTA and pinned recovery without release writes
         run: |
           python3 scripts/release_zip.py --assembly-run "$ASSEMBLY_RUN" --tag "$RELEASE_TAG" \
-            --signature "$SIGNATURE" --retry-evidence "$RUNNER_TEMP/preflight-validation-failure.json"
+            --retry-evidence "$RUNNER_TEMP/preflight-validation-failure.json"
       - name: Retain typed preflight validation evidence
         if: always()
         uses: ./.github/actions/retain-artifact
@@ -88,25 +59,22 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    needs: sign
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.operation != 'preflight' && (needs.sign.result == 'success' || inputs.signature != '') }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.operation != 'preflight' }}
     permissions:
       actions: read
       contents: write
     runs-on: ubuntu-22.04
     timeout-minutes: 120
-    env:
-      SIGNATURE: ${{ inputs.signature || needs.sign.outputs.signature }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Bind assembly to this pipeline revision
         run: python3 scripts/pipeline_code.py --run "$ASSEMBLY_RUN"
-      - name: Prepare, publish or release the signed ZIP
+      - name: Prepare, publish or release the verified OTA
         run: |
           args=(--assembly-run "$ASSEMBLY_RUN" --tag "$RELEASE_TAG" \
-                --operation "$OPERATION" --signature "$SIGNATURE")
+                --operation "$OPERATION")
           if [[ "$OPERATION" == draft || "$OPERATION" == release ]]; then
             args+=(--retry-evidence "$RUNNER_TEMP/preflight-validation-failure.json")
           fi
@@ -121,7 +89,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    needs: [sign, preflight, release]
+    needs: [preflight, release]
     if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10

@@ -1,15 +1,14 @@
-# PE13 hosted build and ZIP release operation guide
+# PE13 hosted build and OTA release operation guide
 
 This is the operation guide; [README](../README.md) is the pipeline overview.
 
-The source pins come from `config/cloud-source-manifest.json`. FIT packaging
-requires the explicit source-declarative boot contract.
+The source pins come from `config/cloud-source-manifest.json`. Android's `otapackage` target produces the full non-A/B OTA.
 
 ## Before cloud acceptance of code changes
 
 First complete the [isolated local cold preflight](../local_replay/README.md),
 including targeted graph/contract checks, high-risk real cold tasks and the
-complete unsigned packaging chain. Use fresh SOURCE/OUT per task and only its
+complete OTA packaging chain. Use fresh SOURCE/OUT per task and only its
 verified capsule and complete declared predecessor artifacts; never B's active
 source/OUT/cache or an ambient full-source mount during native execution.
 LOCAL receipts and outputs are diagnostic only, not A publication inputs.
@@ -26,10 +25,10 @@ gh workflow run nightly.yml --repo coachpo/crux-pe13-distributed --ref main
 ```
 
 It allocates the build number, pins sources and marker, then starts freeze →
-prepare → compile → assembly → CI signing/publication without local inputs or
+prepare → compile → assembly → OTA publication without local inputs or
 per-stage manual dispatch. An active chain prevents a duplicate. Assistants need
 explicit owner authorization for dispatch/publication; the configured schedule
-runs independently. Installation is a separate, destructive device operation.
+runs independently. Installation is separate from Release; only a first install requires Format Data.
 
 The stage controls below are for diagnosis/recovery, not a second normal build
 procedure. Do not dispatch a stage again when its automatic successor is already
@@ -48,11 +47,9 @@ Soong/Kati graph generation, graph indexing, sharding and cold-input auditing
 to the public repository's standard `ubuntu-22.04` GitHub-hosted Linux
 runners. No larger or self-hosted runner is used.
 
-This workflow prepares build inputs. `m --skip-ninja bootimage recoveryimage
-systemimage vendorimage` generates the four-image build graph; it does not compile
-the ROM. `prepare-standard.yml` indexes that graph, creates and audits shards,
-and records input descriptors; it does not assemble or deploy ROM/Recovery images,
-publish the ZIP, or install anything on a device. Publication is the signed TWRP ZIP.
+The freeze command `m --skip-ninja otapackage` generates the graph without
+executing the build. Preparation indexes it, creates the slices and audits
+the cold inputs. Neither stage compiles or publishes the OTA.
 
 Both workflows can be dispatched entirely from the repository's GitHub Actions
 page. The CLI commands below are optional remote controls, not local build steps.
@@ -133,14 +130,13 @@ The approved automatic fallback is one same-pin forced-cold compile after a
 typed compile/assembly/preflight **content-validation** failure that records
 actual reused tasks. It preserves admitted build/source/code inputs, marks the
 original compile execution and cannot retry an already cold execution again.
-Transport/API errors, key/signing failures and Release publication errors do not
+Transport/API errors, an invalid TWRP pin and Release publication errors do not
 qualify; cancellation must not dispatch a replacement chain. This is not a blanket
 nightly retry policy. A manual forced-cold control is not evidence that an actual
 typed-failure retry occurred.
 
-Assembly, image/FIT gates, private snapshot checks, signing and installation
-contracts remain in force for built and adopted results. B's source, outputs,
-incremental cache, signing path and device-accepted rollback inputs are unchanged.
+OTA and image gates, private snapshot checks and source provenance apply to
+both built and adopted results. B remains independent of the hosted path.
 
 ## 1. Generate a fresh graph
 
@@ -259,7 +255,7 @@ are reported; the only automatic cold retry is the typed, once-only native-reuse
 described above, not a general retry of every failed chain.
 
 Consuming stages require the upstream execution commit to match their own,
-including partial preparation and offline-signature release operations. Retry
+including partial preparation and read-only release preflight. Retry
 failed jobs on the same revision; after a pipeline code fix start a new full
 freeze instead of mixing old stage artifacts with new code. Reusable source
 layers still follow their existing content/contract verification.
@@ -280,8 +276,7 @@ All stages run on `ubuntu-22.04`. `prepare-standard.yml` accepts `index`,
   and producing the deferred registry, not compressing archives. Supply the
   matching `INDEX_RUN` as an additional consistency check.
 
-The four terminal producers are `bootimage`, `recoveryimage`, `systemimage`
-and `vendorimage`.
+The terminal target is `otapackage`.
 
 One-shot preparation from an accepted graph:
 
@@ -356,8 +351,7 @@ Do not mark preparation accepted until the complete chain has passed:
    complete mounted source snapshot, fresh external output directory and all
    four expected Ninja graph files.
 3. The index run validates all four graph digests, creates a canonical index
-   for this graph/build identity, and identifies the four expected image
-   producers. A retry may reuse an already accepted index only for that same
+   for this graph/build identity, and identifies the `otapackage` producer. A retry may reuse an already accepted index only for that same
    graph/build identity.
 4. The shard run succeeds with its runtime dependencies and cold probes,
    audited ownership/dependency bindings, complete shard inventory and plan
@@ -381,7 +375,7 @@ Artifacts are temporary Actions records. Retention of uploads:
 | --- | --- |
 | `cloud-source-<nn>`, graph, index, shard plan, input-audit receipts/registry | 3 days |
 | `shard-decision-<task>`, missed-task `cloud-runtime-capsule-<task>` | 3 days |
-| `cloud-fresh-rom-<compile_run>` and `zip-manifest` | 3 days |
+| `cloud-fresh-rom-<compile_run>` (OTA, checksum and verification evidence) | 3 days |
 | `failure-source-<nn>` | 7 days |
 | Native/adopted `shard-<task>`, `fresh-receipt-<task>`, `cloud-build-context`, `cloud-fresh-build-summary` | 30 days |
 | Artifact-upload maintenance fixtures | 1 day |
@@ -389,8 +383,7 @@ Artifacts are temporary Actions records. Retention of uploads:
 The repository default artifact/log policy remains 90 days; Releases are not
 cleaned. Retention starts at each upload, not chain completion. Every required
 artifact must still exist when consumed, so the earliest required expiry limits
-stage retries and signing/publication. Normal CI signing needs `zip-manifest`;
-release verification also reads the assembly artifact and compile context/summary.
+stage retries and publication. Release verification reads the assembly artifact and compile context/summary.
 Keeping the small compile records does not extend the three-day assembly window.
 Expired explicit inputs fail closed. Existing source-layer reuse may fetch fresh
 pinned sources when unavailable, but this is not compiled-output reuse or a
@@ -399,7 +392,7 @@ the same pins with matching execution code/inputs, without bypassing validation.
 
 Keep compact receipts/logs needed for validation, not permanent local
 archives of Actions ZIPs, source layers or compiled inputs. The retained output
-is the signed Release; reconstruct intermediate inputs from their pins when
+is the OTA Release; reconstruct intermediate inputs from their pins when
 needed. Existing specifically retained artifact exceptions belong to the
 workspace component record, not a general archiving rule.
 These artifacts can be regenerated from the pinned source manifest, workflow
@@ -430,9 +423,9 @@ Module-level `DisablePreoptModules` exclusions are recorded separately as suppli
 by upstream/product configuration; the global gate does not rewrite or prohibit them.
 Graph configuration and host build success do not establish device boot/performance.
 
-The Android target-files re-signing interface and its former local fix are out
-of maintained Crux scope; do not use it as a ZIP signing alternative. The supported
-format/key path is crux-install/1 with `crux_zip.py`.
+Android releasetools uses the AOSP testkey during `otapackage`. Assembly
+verifies the existing whole-file signature; publication does not re-sign or
+repackage the OTA.
 
 ## 3. Admit preparation for native compilation/reuse
 
@@ -463,7 +456,7 @@ and fits the declared same-execution workflow slots. Extra slots are inactive,
 not empty admitted waves; the summary requires every declared slot to succeed
 and every actual task to supply its current receipt. If source
 or graph shape changes beyond a fixed policy (runtime/kernel policy, slice and
-producer requirements, image/FIT expectations), the chain stops at that check
+producer requirements, OTA image contracts), the chain stops at that check
 and reports it. Retry failed jobs on the same revision; after a code/policy change
 start a new full freeze rather than mixing stage revisions. Do not bypass
 the admission checks.
@@ -471,23 +464,23 @@ the admission checks.
 ## 4. Compile, assemble and publish
 
 Compile automatically dispatches assembly; assembly automatically dispatches
-`release.yml` with `operation=release`. The release verifies lineage, signs the
-assembly's install manifest in the main-only `install-signing` environment,
-checks its public-key signature and payload digests, then publishes the ZIP,
-checksum, README and pinned install TWRP/checksum. No offline signature or draft
-approval is required by the normal chain. Releasing does not install anything.
+`release.yml` with `operation=release`. Release verifies the successful
+compile and assembly, hashes the exact OTA and compares it with its compile
+export and the published checksum. It attaches only that OTA, the checksum
+and the standalone `recovery.img` pinned by tag, asset name, size and SHA-256
+in `config/twrp-recovery.json`. A missing pin blocks publication.
 
-After expanding the system and vendor images, assembly lists them with debugfs
-(`scripts/image_inventory.py`) and fails if any installed file that the
-admitted plan's shard manifests declare under the system or vendor staging tree
-is absent. A missing transport edge cannot be caught by the image readers
-themselves, which scan only the files they import.
+Assembly confirms the Crux metadata and updater-script write contract,
+checks the AOSP testkey certificate and whole-file signature, and compares
+OTA bytes to target-files images. It verifies AVB, final properties, privacy
+rules and the installed filesystem inventory from the admitted graph. The
+target-files and OTA actions are grouped on one task because releasetools
+reads the extracted target-files staging tree in place; only the ZIPs, not
+that staging tree, are exported for assembly.
 
-Release verification reads the successful compile's context and summary, binds
-every task to that execution/source/plan and validates built/adopted native
-origins, then derives the exact assembly owners
-from the required image, identity and paired-kernel exports. The delivery must
-name exactly those complete producer bindings; their count is not fixed.
+Release derives the exact assembly owners from the OTA, target-files and
+frontend identity exports. The receipt must name those complete producer
+bindings; the owner count is derived from the graph.
 
 Only if an automatic handoff did not start, or for a reviewed stage retry, the
 equivalent advanced controls are:
@@ -504,8 +497,7 @@ gh workflow run release.yml --repo coachpo/crux-pe13-distributed --ref main \
 These are alternatives at separate stage boundaries, not a sequence to launch
 at once. Each upstream run must be successful and use the current execution
 commit. `preflight` verifies without Release writes; `release` stages and publishes
-in one run. `draft`/`publish` and a public offline signature remain supported for
-controlled recovery. Do not pass local ROM output or bypass source/receipt gates.
+in one run. `draft` and `publish` are separate controls for release recovery. Do not pass local ROM output or bypass source/receipt gates.
 For a reviewed forced-cold compile from still-valid preparation, add
 `-f force_cold=true` to the compile dispatch. Do not manually set `cold_retry_of`;
 that provenance field belongs to the once-only automatic content-failure path.

@@ -11,8 +11,9 @@ import sqlite3
 import sys
 import time
 
+from ota_delivery import GOALS as TARGETS
 
-TARGETS = ("bootimage", "recoveryimage", "systemimage", "vendorimage")
+
 GRAPH_FILES = (
     "soong/build.ninja",
     "build-aosp_crux.ninja",

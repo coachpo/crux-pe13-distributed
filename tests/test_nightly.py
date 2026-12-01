@@ -99,11 +99,11 @@ class ChangeDetectionTests(unittest.TestCase):
             self.assertEqual(nightly.fork_head(project), "c" * 40)
         api.assert_called_once_with("repos/coachpo/crux-pe13-system-core/commits/crux-pe13-baseline")
 
-    def test_fit_recipe_change_starts_a_build(self):
+    def test_ota_policy_change_starts_a_build(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, "init", "--quiet")
-            recipe = root / "references/pe13-boot-contracts/package-pe13.py"
+            recipe = root / "scripts/ota_delivery.py"
             recipe.parent.mkdir(parents=True)
             recipe.write_text("before\n")
             git(root, "add", "-A")

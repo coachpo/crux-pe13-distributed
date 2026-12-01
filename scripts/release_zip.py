@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
-"""Preflight, stage, or publish the signed TWRP ZIP of one verified standard-runner build.
-
-The release carries crux-pe13-<build>.zip, its .sha256, README.txt and the pinned
-RAM-only install TWRP (config/install-twrp.json) with its .sha256. The ZIP is
-made here from the assembly's verified payload and the signature of its
-manifest (made by release.yml's install-signing job, or offline), checked
-against keys/crux-b-install-2026-11-07.pub.pem. Without --tag, the release
-takes this assembly's existing tag or the next free version of its build;
-the release operation stages the draft and publishes it in one run.
-"""
+"""Preflight, stage or publish the verified Crux OTA and pinned standalone TWRP."""
 
 import argparse
-import contextlib
-import io
 import json
 import os
 from pathlib import Path
@@ -21,17 +10,16 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-import crux_zip
 from release_source import (ReuseContentError, SourceError, assembly_build, parse_tag, repository,
                             sha256, verify_source)
 
 
 RELEASE_TARGET = "main"
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_KEY = ROOT / "keys/crux-b-install-2026-11-07.pub.pem"
-TWRP = ROOT / "config/install-twrp.json"
+TWRP = ROOT / "config/twrp-recovery.json"
+TWRP_REPOSITORY = "coachpo/android_device_xiaomi_crux_twrp"
 
 
 class ReleaseError(RuntimeError):
@@ -74,50 +62,47 @@ class Releases:
         return json.loads(result.stdout)
 
 
-def fetch_twrp(directory, pin=None):
-    """Download the pinned install TWRP from its tool release and check its bytes."""
-    pin = pin or json.loads(TWRP.read_text())
-    require(isinstance(pin.get("asset_id"), int),
-            f"the install TWRP release {pin.get('release_tag')} has no pinned asset yet")
+def fetch_twrp(directory, pin_path=None, opener=None):
+    """Fetch the tagged public TWRP image; confirm the exact byte count and hash."""
+    pin = json.loads(Path(pin_path or TWRP).read_text())
+    require(pin.get("schema_version") == 1 and pin.get("name") == "recovery.img"
+            and re.fullmatch(r"twrp-crux-[A-Za-z0-9._-]+", pin.get("release_tag") or "")
+            and type(pin.get("bytes")) is int and 0 < pin["bytes"] <= 128 * 1024**2
+            and re.fullmatch(r"[a-f0-9]{64}", pin.get("sha256") or ""),
+            "No valid standalone TWRP Release pin in config/twrp-recovery.json")
     path = Path(directory) / pin["name"]
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    headers = {"Accept": "application/octet-stream", "User-Agent": "crux-release-zip"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{repository()}/releases/assets/{pin['asset_id']}", headers=headers)
-    with urllib.request.urlopen(request, timeout=300) as response, path.open("xb") as output:
-        while True:
-            block = response.read(1 << 22)
-            if not block:
-                break
+    url = (f"https://github.com/{TWRP_REPOSITORY}/releases/download/"
+           f"{quote(pin['release_tag'], safe='')}/{quote(pin['name'], safe='')}")
+    request = urllib.request.Request(url, headers={"User-Agent": "crux-release-ota"})
+    with (opener or urllib.request.urlopen)(request, timeout=300) as response, path.open("xb") as output:
+        remaining = pin["bytes"]
+        while remaining:
+            block = response.read(min(remaining, 4 << 20))
+            require(bool(block), "The pinned TWRP download is truncated")
             output.write(block)
-    require(path.stat().st_size == pin["bytes"] and sha256(path) == pin["sha256"],
-            "the downloaded install TWRP differs from config/install-twrp.json")
+            remaining -= len(block)
+        require(not response.read(1), "The pinned TWRP download exceeds the expected size")
+    require(sha256(path) == pin["sha256"], "The pinned TWRP download has the wrong SHA-256")
     return path
 
 
-def stage_assets(source, signature, directory, twrp_fetch=fetch_twrp):
-    """Make the ZIP and gather every release asset; return their names, sizes and digests."""
-    directory = Path(directory)
-    with contextlib.redirect_stdout(io.StringIO()):
-        status = crux_zip.main(["finalize", "--payload", str(source.payload), "--signature", signature,
-                                "--public-key", str(PUBLIC_KEY), "--out", str(directory / "zip")])
-    require(status == 0, "the ZIP could not be made from the verified payload and signature")
-    staged = directory / "assets"
+def stage_assets(source, directory, twrp_fetch=fetch_twrp):
+    """Stage byte-identical assembly assets and the pinned TWRP image."""
+    staged = Path(directory) / "assets"
     staged.mkdir()
-    for name in (f"crux-pe13-{source.build}.zip", f"crux-pe13-{source.build}.zip.sha256", "README.txt"):
-        (directory / "zip" / name).rename(staged / name)
-    twrp = twrp_fetch(staged)
-    (staged / f"{twrp.name}.sha256").write_text(f"{sha256(twrp)}  {twrp.name}\n")
+    ota = source.ota
+    checksum = ota.with_name(ota.name + ".sha256")
+    for path in (ota, checksum):
+        path.rename(staged / path.name)
+    twrp_fetch(staged)
     return staged, {path.name: {"size": path.stat().st_size, "digest": "sha256:" + sha256(path)}
                     for path in sorted(staged.iterdir())}
 
 
 def provenance(source):
-    return (f"<!-- crux-zip-source assembly={source.assembly_run} compile={source.compile_run} "
+    return (f"<!-- crux-ota-source assembly={source.assembly_run} compile={source.compile_run} "
             f"assembly-sha={source.assembly_commit} artifact={source.artifact_id} "
-            f"digest={source.artifact_digest} manifest={source.manifest_sha256} -->")
+            f"digest={source.artifact_digest} ota-sha256={source.ota_sha256} -->")
 
 
 def release_body(source):
@@ -126,19 +111,23 @@ def release_body(source):
             "verified compile summary has no per-task reuse provenance for the release record")
     reuse_json = json.dumps(reuse, indent=2, sort_keys=True)
     return (
-        "Crux PE13 flashable ZIP (aosp_crux-userdebug / test-keys), built by GitHub Actions.\n\n"
+        "Crux PE13 full non-A/B OTA (aosp_crux-userdebug), built by GitHub Actions.\n\n"
         f"[Verified assembly](https://github.com/{repository()}/actions/runs/{source.assembly_run}) · "
         f"[Compile and verified shard origins](https://github.com/{repository()}/actions/runs/{source.compile_run}).\n\n"
-        "Install it with the RAM-only install TWRP attached here, following README.txt. "
-        "It is a clean install: PE user data and metadata are erased. Host validation only; "
-        "device acceptance is recorded separately.\n\n"
+        "Use stock ABL with the official Crux partition table and the attached standalone TWRP "
+        "(recovery.img). Coming from another system or the U-Boot route, restore the official "
+        "partition layout if necessary, back up your data, and select **Format Data** in TWRP before "
+        "installing the OTA. For later releases of this OTA, install in TWRP without formatting "
+        "to retain data. The OTA does not overwrite TWRP.\n\n"
+        "The public AOSP testkey signature checks package integrity; it does not authenticate "
+        "the publisher. This release has host validation only; device acceptance is separate.\n\n"
         "Validated per-task reuse provenance (mode, semantic key, and origin run/artifact):\n\n"
         "```json\n" + reuse_json + "\n```\n\n" + provenance(source))
 
 
 def next_tag(api, build, assembly_run):
     """Return the tag of this assembly's release, or the next free version of its build."""
-    marker = f"<!-- crux-zip-source assembly={assembly_run} "
+    marker = f"<!-- crux-ota-source assembly={assembly_run} "
     versions = set()
     for release in api.api("releases?per_page=100", pages=True):
         parsed = parse_tag(release.get("tag_name", ""))
@@ -248,7 +237,7 @@ def deliver(api, source, staged, assets, operation):
 
 
 def write_preflight_retry_evidence(error, path):
-    """Record only post-admission payload validation errors with proven reuse."""
+    """Record only post-admission OTA validation errors with proven reuse."""
     if not isinstance(error, ReuseContentError):
         raise ReleaseError("only a verified reused-content failure can be recorded for retry")
     reused = getattr(error, "reused_tasks", None)
@@ -270,8 +259,6 @@ def main():
     parser.add_argument("--tag", default="",
                         help="crux-pe13-<build>-v<n>; empty selects this assembly's release or the next free version")
     parser.add_argument("--operation", choices=["preflight", "draft", "publish", "release"], default="preflight")
-    parser.add_argument("--signature", required=True,
-                        help="P-256 r||s over the payload's crux-install.txt, 128 hex digits")
     parser.add_argument("--retry-evidence", type=Path,
                         help="Optional output for typed prepublication content-validation evidence")
     args = parser.parse_args()
@@ -279,8 +266,6 @@ def main():
         parser.error("--assembly-run must be a positive Actions run ID")
     if args.tag and parse_tag(args.tag) is None:
         parser.error("--tag must be crux-pe13-<10-digit build>-v<positive version> (no leading zero)")
-    if not re.fullmatch(r"[0-9a-f]{128}", args.signature):
-        parser.error("--signature must be 128 lowercase hex digits")
     if args.operation != "preflight" and not (
             os.environ.get("GITHUB_REPOSITORY")
             and os.environ.get("GITHUB_WORKFLOW_REF")
@@ -297,12 +282,12 @@ def main():
             work = Path(work)
             (work / "source").mkdir()
             source = verify_source(args.assembly_run, tag, work / "source")
-            staged, assets = stage_assets(source, args.signature, work)
+            staged, assets = stage_assets(source, work)
             print(json.dumps({"tag": source.tag, "assembly_run": source.assembly_run,
                               "compile_run": source.compile_run, "artifact_id": source.artifact_id,
                               "artifact_digest": source.artifact_digest,
-                              "manifest_sha256": source.manifest_sha256, "assets": assets}, indent=2), flush=True)
-            # One signature is staged once, so the draft and its publication carry identical ZIP bytes.
+                              "ota_sha256": source.ota_sha256, "assets": assets}, indent=2), flush=True)
+            # Draft and publication share the exact same staged bytes.
             for operation in ("draft", "publish") if args.operation == "release" else (args.operation,):
                 print(json.dumps({"tag": source.tag, "operation": operation,
                                   **deliver(api, source, staged, assets, operation)}, indent=2), flush=True)
@@ -311,10 +296,10 @@ def main():
             try:
                 write_preflight_retry_evidence(error, args.retry_evidence)
             except (OSError, ReleaseError, TypeError, ValueError) as evidence_error:
-                parser.exit(1, f"release-zip: {evidence_error}\n")
-        parser.exit(1, f"release-zip: {error}\n")
+                parser.exit(1, f"release-ota: {evidence_error}\n")
+        parser.exit(1, f"release-ota: {error}\n")
     except (ReleaseError, SourceError, OSError, ValueError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"release-zip: {error}\n")
+        parser.exit(1, f"release-ota: {error}\n")
     return 0
 
 

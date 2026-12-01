@@ -14,6 +14,7 @@ SPEC = importlib.util.spec_from_file_location('cloud_assemble', SCRIPTS / 'cloud
 cloud_assemble = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cloud_assemble)
 import cloud_reuse
+import ota_delivery
 
 
 class CloudAssembleTests(unittest.TestCase):
@@ -27,8 +28,6 @@ class CloudAssembleTests(unittest.TestCase):
         self.manifest_sha = hashlib.sha256(self.manifest_path.read_bytes()).hexdigest()
         self.out = Path('/out')
         self.product = self.out / 'target/product/crux'
-        self.kernel = self.product / 'obj/KERNEL_OBJ'
-        self.qcom = self.kernel / 'arch/arm64/boot/dts/qcom'
         self.ids = [f'task-{index:02d}' for index in range(40)]
         sizes = (13, 3, 7, 6, 5, 2, 2, 2)
         self.waves, cursor = [], 0
@@ -81,18 +80,15 @@ class CloudAssembleTests(unittest.TestCase):
                     'archive': task_id + '.tar.zst', 'archive_bytes': 100,
                     'archive_sha256': f'{index + 1:064x}',
                 }
-        image_owner, kernel_owner = self.ids[0], self.ids[1]
-        required = [self.out / 'soong/build_number.txt', self.product / 'build_fingerprint.txt',
-                    self.product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop',
-                    *(self.product / (name + '.img') for name in ('boot', 'recovery', 'system', 'vendor'))]
-        kernel_paths = [self.kernel, self.kernel / 'arch/arm64/boot/Image', self.kernel / 'vmlinux',
-                        self.kernel / 'System.map', self.kernel / '.config',
-                        *(self.qcom / (name + '.dtb') for name in
-                          ('sm8150', 'sm8150-v2', 'sm8150p', 'sm8150p-v2')),
-                        self.qcom / 'crux-sm8150-overlay.dtbo']
-        self.context['assembly_exports'] = {str(path): image_owner for path in required}
-        self.context['assembly_exports'].update({str(path): kernel_owner for path in kernel_paths})
-        self.image_owner, self.kernel_owner = image_owner, kernel_owner
+        self.image_owner, self.identity_owner = self.ids[:2]
+        self.ota = str(self.product / ota_delivery.ota_name(self.context['build_number']))
+        self.target_files = str(ota_delivery.target_files_path(self.product, self.context['build_number']))
+        self.context['assembly_exports'] = {
+            self.ota: self.image_owner, self.target_files: self.image_owner,
+            str(self.out / 'soong/build_number.txt'): self.identity_owner,
+            str(self.product / 'build_fingerprint.txt'): self.identity_owner,
+            str(self.product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop'): self.identity_owner,
+        }
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -157,19 +153,11 @@ class CloudAssembleTests(unittest.TestCase):
             cloud_assemble._validate_receipt(self.context, task_id, receipt)
 
     def test_admits_all_fresh_receipts_and_only_plan_owned_output_artifacts(self):
-        for path in list(self.context['assembly_exports']):
-            if path.startswith(str(self.kernel) + '/'):
-                del self.context['assembly_exports'][path]
+        owner_outputs = {self.image_owner: [], self.identity_owner: []}
         exports, _ = cloud_assemble.required_exports(self.context)
-        owner_outputs = {self.image_owner: [], self.kernel_owner: []}
         for path, owner in exports.items():
-            kind = 'directory' if path.endswith('/obj/KERNEL_OBJ') else 'file'
-            owner_outputs[owner].append({'path': path, 'type': kind, 'mode': 0o755 if kind == 'directory' else 0o644,
-                                         'size': 0 if kind == 'directory' else 12,
-                                         **({'sha256': 'f' * 64} if kind == 'file' else {})})
-        overlay = str(self.qcom / 'crux-sm8150-overlay.dtbo')
-        owner_outputs[self.kernel_owner].append({'path': overlay, 'type': 'file', 'mode': 0o644,
-                                                 'size': 12, 'sha256': 'f' * 64})
+            owner_outputs[owner].append({'path': path, 'type': 'file',
+                                         'mode': 0o644, 'size': 12, 'sha256': 'f' * 64})
         receipts = {task_id: self._receipt(task_id, owner_outputs.get(task_id, [])) for task_id in self.ids}
         downloads = []
         def downloader(run_id, repository, artifact, destination):
@@ -180,7 +168,7 @@ class CloudAssembleTests(unittest.TestCase):
         bindings, dependency_root = cloud_assemble.admit_producers(
             self.context, self.root / 'staging', downloader, self.manifest_path)
         self.assertEqual(len(bindings), 2)
-        self.assertEqual({item['id'] for item in bindings}, {self.image_owner, self.kernel_owner})
+        self.assertEqual({item['id'] for item in bindings}, {self.image_owner, self.identity_owner})
         self.assertEqual(len([name for name in downloads if name.startswith('fresh-receipt-')]), 40)
         self.assertEqual(len([name for name in downloads if name.startswith('shard-')]), 2)
         self.assertTrue(dependency_root.is_dir())
@@ -225,8 +213,6 @@ class CloudAssembleTests(unittest.TestCase):
         context_path = self.root / 'context.json'
         context_path.write_text(json.dumps(context))
         staging, output = self.root / 'staging', self.root / 'output'
-        source_contract = self.root / 'source-contract.json'
-        source_contract.write_text('{}')
 
         def admit(context, staging, downloader, manifest_path):
             path = staging / 'fresh-receipts/task'
@@ -237,7 +223,6 @@ class CloudAssembleTests(unittest.TestCase):
         assembler = mock.Mock(side_effect=ValueError('image identity mismatch'))
         with mock.patch.object(cloud_assemble, 'derive_identity', return_value={}), \
                 mock.patch.object(cloud_assemble, 'derive_source_selection', return_value={}), \
-                mock.patch.object(cloud_assemble, 'SOURCE_CONTRACT', source_contract), \
                 mock.patch.object(cloud_assemble, 'admit_producers', side_effect=admit):
             with self.assertRaisesRegex(ValueError, 'image identity mismatch'):
                 cloud_assemble.assemble(context_path, output, staging, assembler=assembler)
@@ -250,16 +235,15 @@ class CloudAssembleTests(unittest.TestCase):
         transport_staging, transport_output = self.root / 'transport-staging', self.root / 'transport-output'
         with mock.patch.object(cloud_assemble, 'derive_identity', return_value={}), \
                 mock.patch.object(cloud_assemble, 'derive_source_selection', return_value={}), \
-                mock.patch.object(cloud_assemble, 'SOURCE_CONTRACT', source_contract), \
                 mock.patch.object(cloud_assemble, 'admit_producers', side_effect=ValueError('artifact unavailable')):
             with self.assertRaisesRegex(ValueError, 'artifact unavailable'):
                 cloud_assemble.assemble(context_path, transport_output, transport_staging)
         self.assertFalse((transport_output / 'validation-failure.json').exists())
 
-    def test_missing_kernel_child_export_fails_closed(self):
+    def test_missing_ota_export_fails_closed(self):
         receipts = {task_id: self._receipt(task_id, []) for task_id in self.ids}
         for path, owner in self.context['assembly_exports'].items():
-            if path == str(self.kernel / 'vmlinux'):
+            if path == self.ota:
                 continue
             kind = 'directory' if path.endswith('/obj/KERNEL_OBJ') else 'file'
             receipts[owner]['outputs'].append({'path': path, 'type': kind,
@@ -275,32 +259,23 @@ class CloudAssembleTests(unittest.TestCase):
 
     def test_wrapper_calls_existing_assembler_with_derived_inputs(self):
         receipts = {task_id: self._receipt(task_id, []) for task_id in self.ids}
-        for task_id, path in ((self.image_owner, str(self.product / 'boot.img')),
-                              (self.kernel_owner, str(self.kernel))):
-            receipts[task_id]['outputs'] = [{'path': candidate, 'type': 'directory' if candidate.endswith('/obj/KERNEL_OBJ') else 'file',
-                                             'mode': 0o755 if candidate.endswith('/obj/KERNEL_OBJ') else 0o644,
-                                             'size': 0 if candidate.endswith('/obj/KERNEL_OBJ') else 12,
-                                             **({'sha256': 'f' * 64} if not candidate.endswith('/obj/KERNEL_OBJ') else {})}
-                                            for candidate, owner in self.context['assembly_exports'].items()
-                                            if owner == task_id]
+        for candidate, owner in self.context['assembly_exports'].items():
+            receipts[owner]['outputs'].append({'path': candidate, 'type': 'file',
+                                                'mode': 0o644, 'size': 12, 'sha256': 'f' * 64})
         def downloader(run_id, repository, artifact, destination):
             destination.mkdir(parents=True)
             task_id = artifact.removeprefix('fresh-receipt-').removeprefix('shard-')
             (destination / 'receipt.json').write_text(json.dumps(receipts[task_id]))
-        assembler = mock.Mock(return_value={'status': 'success', 'assets': {'boot.img': 'abc'}})
+        assembler = mock.Mock(return_value={'status': 'success', 'ota': {'name': self.ota}})
         context_path = self.root / 'context.json'
         context_path.write_text(json.dumps(self.context))
         result = cloud_assemble.assemble(context_path, self.root / 'out', self.root / 'staging',
                                         downloader, assembler, self.manifest_path)
         self.assertEqual(result['status'], 'success')
         args = assembler.call_args.args
-        self.assertEqual(args[4], '2026110303')
-        self.assertEqual(args[3].read_text(), json.dumps(cloud_assemble.derive_identity(self.context),
-                                                         indent=2, sort_keys=True) + '\n')
+        self.assertEqual(args[3]['build_number'], '2026110303')
+        self.assertEqual(args[4], cloud_assemble.derive_identity(self.context))
         self.assertEqual(args[5]['source_manifest_sha256'], self.manifest_sha)
-        self.assertEqual(assembler.call_args.kwargs['source_contract'], cloud_assemble.SOURCE_CONTRACT)
-        self.assertEqual(args[5]['fit_source_contract']['sha256'],
-                         hashlib.sha256(cloud_assemble.SOURCE_CONTRACT.read_bytes()).hexdigest())
 
 
 if __name__ == '__main__':

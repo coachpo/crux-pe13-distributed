@@ -9,7 +9,7 @@ import subprocess
 
 NAME = "local-build-cache.json"
 SUCCESS = "local-build-success.json"
-PRODUCTS = ("aosp_crux", "aosp_pe_crux")
+PRODUCT = "aosp_crux"
 PRODUCT_OUT = "target/product/crux/"
 # sysprop.mk's build-properties rule reads the fingerprint, build number and
 # date from files at recipe time without depending on them. product/etc/build.prop
@@ -125,17 +125,16 @@ def check_identity(out, relative, build, fingerprint):
         raise ValueError("built properties do not match requested identity: " + relative)
 
 
-def complete_build(cache, build, product):
+def complete_build(cache, build):
     cache, _ = read(cache)
     out = cache / "android-out"
     fingerprint = (out / PRODUCT_OUT / "build_fingerprint.txt").read_text().strip()
     if f"/{build}:" not in fingerprint:
         raise ValueError("build fingerprint does not carry the requested build number")
     checked = list(BUILT_PROPERTIES)
-    if product == "aosp_pe_crux":
-        # The OTA images are signed again from the target-files' own copy.
-        checked.append(f"{PRODUCT_OUT}obj/PACKAGING/target_files_intermediates/"
-                       f"{product}-target_files-{build}/META/misc_info.txt")
+    # The OTA images are signed again from the target-files' own copy.
+    checked.append(f"{PRODUCT_OUT}obj/PACKAGING/target_files_intermediates/"
+                   f"{PRODUCT}-target_files-{build}/META/misc_info.txt")
     for relative in checked:
         check_identity(out, relative, build, fingerprint)
     (cache / SUCCESS).write_text(json.dumps({"build": build,
@@ -163,7 +162,6 @@ def main():
     complete = commands.add_parser("complete-build")
     complete.add_argument("state")
     complete.add_argument("build")
-    complete.add_argument("product", choices=PRODUCTS)
     args = parser.parse_args()
     if args.operation == "init":
         print(initialize(args.state, args.seed_from, args.logical_out)[1])
@@ -172,7 +170,7 @@ def main():
     elif args.operation == "prepare-build":
         print(prepare_build(args.state, args.build, args.now, args.record))
     elif args.operation == "complete-build":
-        complete_build(args.state, args.build, args.product)
+        complete_build(args.state, args.build)
     else:
         argv = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not argv:

@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import graph
 import cloud_frontends
 import cloud_index
+import ota_delivery
 from cloud_host_runtime import derive_host_runtime, derive_rust_native
 from cloud_source_reads import derive_source_reads, iter_invocations
 
@@ -192,7 +193,7 @@ def system_staging_dependencies(records, producers, out_root):
         output = str(product / relative)
         consumer = producers.get(output)
         if consumer is None:
-            raise ValueError('System staging reader has no selected producer: ' + output)
+            continue
         declared = {path for path, relation in records[consumer]['deps'] if relation != 'validation'}
 
         # Kati's installed-file rules may put runtime libraries on order-only
@@ -215,6 +216,34 @@ def system_staging_dependencies(records, producers, out_root):
         if extra := installed - declared:
             result[consumer] = sorted(extra)
     return result
+
+
+def ota_source_inputs(source_root, target_files_edge, ota_edge):
+    # Releasetools reads the certificate pair by basename (-k testkey); the
+    # target-files recipe passes the AVB key through misc_info to a subprocess.
+    certificate = source_root / 'build/make/target/product/security/testkey'
+    inputs = {
+        ota_edge: [certificate.with_suffix('.x509.pem'), certificate.with_suffix('.pk8')],
+        target_files_edge: [source_root / 'device/xiaomi/crux/releasetools.py',
+                            source_root / 'external/avb/test/data/testkey_rsa2048.pem'],
+    }
+    for paths in inputs.values():
+        for path in paths:
+            if not path.is_file():
+                raise ValueError('Missing pinned Android packaging source input: ' + str(path))
+    return {edge: [str(path) for path in paths] for edge, paths in inputs.items()}
+
+
+def target_files_staging_dependencies(records, producers, out_root, target_files):
+    """AOSP copies whole trees; Ninja order-only descendants still belong in them."""
+    product = Path(out_root) / 'target/product/crux'
+    reader = producers[str(target_files)]
+    prefixes = tuple(str(product / tree) + '/' for tree in (
+        'root', 'ramdisk', 'recovery', 'install', 'system', 'vendor'))
+    declared = {path for path, relation in records[reader]['deps'] if relation != 'validation'}
+    return {reader: sorted(path for path, owner in producers.items()
+                           if path.startswith(prefixes) and owner != reader
+                           and records[owner]['rule'] != 'phony' and path not in declared)}
 
 
 def frontend_dependencies(records, native, descriptor):
@@ -329,6 +358,12 @@ def integrate(args):
         graph_receipt = json.loads((Path(args.graph_evidence) / 'graph/graph-receipt.json').read_text())
         shutil.copyfile(native_database, database)
         profile = replace_roots(json.loads(Path(args.ownership).read_text()), out_root)
+        product = out_root / 'target/product/crux'
+        target_files = ota_delivery.target_files_path(product, args.build_number)
+        ota = product / ota_delivery.ota_name(args.build_number)
+        # releasetools reads the populated target-files staging tree in place.
+        # Keep both recipes together rather than archiving the extracted tree.
+        profile['groups'].append([str(target_files), str(ota)])
         graph.augment_graph(database, profile)
         current = graph.Graph(database)
         desired = [str(out_root / item) for item in (
@@ -361,6 +396,10 @@ def integrate(args):
                                                 output / 'scalar-probe')
         runtime_profile = json.loads(Path(args.runtime_profile).read_text())
         current = graph.Graph(database)
+        packaging = current.producers([str(target_files), str(ota)], directory_fallback=False)
+        if set(packaging) != {str(target_files), str(ota)}:
+            raise ValueError('The selected graph lacks the standard OTA packaging actions')
+        packaging_inputs = ota_source_inputs(source_root, packaging[str(target_files)], packaging[str(ota)])
         path_additions = {}
         path_owners = []
         for consumer in runtime_profile['path_consumers']:
@@ -371,6 +410,7 @@ def integrate(args):
             path_additions[owner] = descriptor['path_interposer']['outputs']
             path_owners.append({'output': producer, 'edge': owner, 'kind': consumer['kind']})
         current.db.close()
+        mutations.dependencies(packaging_inputs, 'pinned device hook and releasetools signing/AVB source reads')
         mutations.dependencies(path_additions, 'reviewed source-derived platform PATH execution context')
         mutations.publish()
         receipt['platform_path_consumers'] = path_owners
@@ -404,6 +444,9 @@ def integrate(args):
         # directly to the readers before cutting it, without changing $in.
         system_reads = system_staging_dependencies(records, producers, out_root)
         mutations.dependencies(system_reads, 'installed dependencies in the consumed system staging tree')
+        ota_reads = target_files_staging_dependencies(records, producers, out_root, target_files)
+        mutations.dependencies(ota_reads, 'installed dependencies copied by target-files packaging')
+        receipt['target_files_staging_imports'] = ota_reads[producers[str(target_files)]]
         receipt['system_staging_imports'] = {
             records[edge]['outputs'][0]: paths for edge, paths in system_reads.items()}
         (output / 'source-reads.json').write_text(json.dumps(source_reads, indent=2) + '\n')
@@ -441,7 +484,12 @@ def integrate(args):
         from cloud_schedule import load_policy, validate_plan
         partition = load_policy(Path(args.partition_profile))
         plan = current.shard(TARGETS, shards, args.max_actions, args.max_parallel, out_root=out_root,
-                             partition_profile=partition)
+                             partition_profile=partition, extra_exports=(
+                                 str(target_files), str(ota),
+                                 str(out_root / 'soong/build_number.txt'),
+                                 str(product / 'build_fingerprint.txt'),
+                                 str(product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop'),
+                             ))
         validate_plan(plan)
         file_stats = dict(current.meta['file_stats'])
         current.db.close()

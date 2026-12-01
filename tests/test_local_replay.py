@@ -217,7 +217,7 @@ class LocalReplayTests(unittest.TestCase):
         self.assertEqual(command[-1], '/opt/crux-code/local_replay/assembly.py')
         self.assertNotIn('--cap-add', command)
         self.assertFalse(any('dst=/inputs/capsule' in value for value in mounts))
-        self.assertTrue(any('dst=/opt/crux-code/installer,readonly' in value for value in mounts))
+        self.assertTrue(any('dst=/inputs/source-manifest.json,readonly' in value for value in mounts))
         self.assertEqual(sum(not value.endswith(',readonly') for value in mounts), 1)
 
     def test_local_assembly_source_pins_are_checked_without_actions_stage_ids(self):

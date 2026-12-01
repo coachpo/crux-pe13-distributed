@@ -50,10 +50,10 @@ class CloudFreezeTests(unittest.TestCase):
         with mock.patch.object(cloud_freeze.subprocess, "run", side_effect=runner):
             return cloud_freeze.main(argv)
 
-    def test_build_command_is_graph_only_for_four_images(self):
+    def test_build_command_is_graph_only_for_otapackage(self):
         command = cloud_freeze.build_command()
         self.assertIn("/usr/bin/time", command)
-        self.assertIn("m --skip-ninja bootimage recoveryimage systemimage vendorimage -j4", command[-1])
+        self.assertIn("m --skip-ninja otapackage -j4", command[-1])
 
     def test_preopt_observation_requires_complete_boolean_generated_configuration(self):
         path = self.out / "soong/dexpreopt.config"

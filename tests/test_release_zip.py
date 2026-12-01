@@ -1,6 +1,7 @@
 import contextlib
 from copy import deepcopy
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -84,15 +85,14 @@ class ReleaseZipTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.staged = Path(work.name)
         self.assets = {}
-        for name in ("crux-pe13-2026110303.zip", "crux-pe13-2026110303.zip.sha256", "README.txt",
-                     "twrp-b-install.itb", "twrp-b-install.itb.sha256"):
+        for name in ("aosp_crux-ota-2026110303.zip", "aosp_crux-ota-2026110303.zip.sha256", "recovery.img"):
             path = self.staged / name
             path.write_bytes(f"verified asset: {name}\n".encode())
             self.assets[name] = {"size": path.stat().st_size, "digest": "sha256:" + sha256(path)}
         self.source = SimpleNamespace(tag="crux-pe13-2026110303-v1", build="2026110303", assembly_commit="a" * 40,
                                       assembly_run="42059779500", compile_run="42018017251",
                                       artifact_id=13431937735, artifact_digest="sha256:" + "b" * 64,
-                                      manifest_sha256="d" * 64,
+                                      ota_sha256="d" * 64,
                                       reuse_provenance={"w000-s001": {"mode": "reused", "key": "e" * 64,
                                           "origin": {"run_id": "41900000001", "worker_commit": "c" * 40,
                                                      "artifact_id": 123456, "artifact_digest": "sha256:" + "f" * 64}}})
@@ -112,7 +112,7 @@ class ReleaseZipTests(unittest.TestCase):
     def test_write_operations_cannot_be_run_by_the_local_cli(self):
         for operation in ("draft", "publish"):
             argv = ["release_zip.py", "--operation", operation, "--tag", self.source.tag,
-                    "--assembly-run", self.source.assembly_run, "--signature", "a" * 128]
+                    "--assembly-run", self.source.assembly_run]
             with self.subTest(operation=operation), mock.patch.object(sys, "argv", argv), \
                     mock.patch.dict(os.environ, {}, clear=True), \
                     mock.patch.object(release_zip, "verify_source") as verify, \
@@ -123,10 +123,10 @@ class ReleaseZipTests(unittest.TestCase):
             verify.assert_not_called()
 
     def test_interrupted_draft_resumes_missing_assets_only(self):
-        self.api.fail_asset = "twrp-b-install.itb"
+        self.api.fail_asset = "recovery.img"
         with self.assertRaisesRegex(OSError, "interrupted upload"):
             self.deliver("draft")
-        later = {"twrp-b-install.itb", "twrp-b-install.itb.sha256"}
+        later = {"recovery.img"}
         self.assertEqual(set(self.api.assets), set(self.assets) - later)
         self.api.writes.clear()
         self.assertEqual(self.deliver("preflight")["missing"], sorted(later))
@@ -145,18 +145,18 @@ class ReleaseZipTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_starter_asset_and_conflicting_digest_block_mutation(self):
-        self.api.fail_asset = "README.txt"
+        self.api.fail_asset = "aosp_crux-ota-2026110303.zip.sha256"
         self.api.leave_starter = True
         with self.assertRaisesRegex(OSError, "interrupted upload"):
             self.deliver("draft")
         self.api.writes.clear()
-        expected = self.assets["README.txt"]
+        expected = self.assets["aosp_crux-ota-2026110303.zip.sha256"]
         for state, digest in (("starter", expected["digest"]), ("uploaded", "sha256:" + "0" * 64)):
-            self.api.assets["README.txt"] = {"name": "README.txt", "state": state, "size": expected["size"],
+            self.api.assets["aosp_crux-ota-2026110303.zip.sha256"] = {"name": "aosp_crux-ota-2026110303.zip.sha256", "state": state, "size": expected["size"],
                                              "digest": digest}
             for operation in ("preflight", "draft", "publish"):
                 with self.subTest(state=state, operation=operation), \
-                        self.assertRaisesRegex(release_zip.ReleaseError, "asset conflict for README.txt"):
+                        self.assertRaisesRegex(release_zip.ReleaseError, "asset conflict for aosp_crux-ota-2026110303.zip.sha256"):
                     self.deliver(operation)
         self.assertEqual(self.api.writes, [])
 
@@ -167,7 +167,7 @@ class ReleaseZipTests(unittest.TestCase):
             self.deliver("draft")
         self.api.refs = []
         self.deliver("draft")
-        self.source.manifest_sha256 = "e" * 64
+        self.source.ota_sha256 = "e" * 64
         self.api.writes.clear()
         for operation in ("preflight", "draft", "publish"):
             with self.subTest(operation=operation), \
@@ -178,7 +178,7 @@ class ReleaseZipTests(unittest.TestCase):
     def test_incomplete_published_release_is_not_repaired(self):
         self.deliver("draft")
         self.deliver("publish")
-        del self.api.assets["README.txt"]
+        del self.api.assets["aosp_crux-ota-2026110303.zip.sha256"]
         self.api.writes.clear()
         for operation in ("draft", "publish"):
             with self.subTest(operation=operation), \
@@ -214,8 +214,7 @@ class ReleaseZipTests(unittest.TestCase):
         self.assertIn('"artifact_digest": "sha256:' + "f" * 64 + '"', body)
 
     def test_release_operation_drafts_and_publishes_the_selected_tag(self):
-        argv = ["release_zip.py", "--operation", "release", "--assembly-run", self.source.assembly_run,
-                "--signature", "a" * 128]
+        argv = ["release_zip.py", "--operation", "release", "--assembly-run", self.source.assembly_run]
         environment = {"GITHUB_REPOSITORY": FORK, "GITHUB_WORKFLOW_REF": f"{FORK}/.github/workflows/release.yml@refs/heads/main",
                        "GITHUB_EVENT_NAME": "workflow_dispatch", "RUNNER_ENVIRONMENT": "github-hosted"}
         with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, environment, clear=True), \
@@ -230,10 +229,35 @@ class ReleaseZipTests(unittest.TestCase):
                          ["create"] + ["upload"] * len(self.assets) + ["publish"])
         self.assertFalse(self.api.release["draft"])
 
-    def test_unpinned_install_twrp_stops_before_any_upload(self):
-        with TemporaryDirectory() as directory, \
-                self.assertRaisesRegex(release_zip.ReleaseError, "has no pinned asset yet"):
-            release_zip.fetch_twrp(directory, {"release_tag": "crux-install-twrp-v3", "asset_id": None})
+    def test_unpinned_twrp_is_rejected_without_fetching(self):
+        with TemporaryDirectory() as directory:
+            opener = mock.Mock()
+            with self.assertRaisesRegex(release_zip.ReleaseError, "No valid standalone TWRP Release pin"):
+                release_zip.fetch_twrp(directory, opener=opener)
+            opener.assert_not_called()
+
+    def test_twrp_requires_tag_asset_byte_count_and_hash(self):
+        expected = b"fixture recovery"
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            pin = directory / "pin.json"
+            pin.write_text(json.dumps({"schema_version": 1, "release_tag": "twrp-crux-fixture",
+                "name": "recovery.img", "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest()}))
+            for index, (body, error) in enumerate(((expected, None), (expected[:-1], "truncated"),
+                    (expected + b"x", "expected size"), (b"x" + expected[1:], "wrong SHA-256"))):
+                with self.subTest(error=error):
+                    dest = directory / str(index)
+                    dest.mkdir()
+                    opener = mock.Mock(return_value=io.BytesIO(body))
+                    if error:
+                        with self.assertRaisesRegex(release_zip.ReleaseError, error):
+                            release_zip.fetch_twrp(dest, pin, opener)
+                    else:
+                        self.assertEqual(release_zip.fetch_twrp(dest, pin, opener).read_bytes(), expected)
+                    self.assertEqual(opener.call_args.args[0].full_url,
+                        "https://github.com/coachpo/android_device_xiaomi_crux_twrp/releases/download/"
+                        "twrp-crux-fixture/recovery.img")
+                    self.assertNotIn("Authorization", opener.call_args.args[0].headers)
 
     def test_only_verified_reuse_content_failures_create_preflight_retry_evidence(self):
         with TemporaryDirectory() as directory:
@@ -260,7 +284,7 @@ class ReleaseZipTests(unittest.TestCase):
                                       worker_commit="a" * 40, build_number=self.source.build,
                                       reused_tasks=["w000-s001"])
             argv = ["release_zip.py", "--operation", "release", "--assembly-run", self.source.assembly_run,
-                    "--tag", self.source.tag, "--signature", "a" * 128,
+                    "--tag", self.source.tag,
                     "--retry-evidence", str(path)]
             environment = {"GITHUB_REPOSITORY": FORK, "GITHUB_WORKFLOW_REF":
                            f"{FORK}/.github/workflows/release.yml@refs/heads/main",
@@ -279,7 +303,7 @@ class ReleaseZipTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "preflight-validation-failure.json"
             argv = ["release_zip.py", "--operation", "publish", "--assembly-run", self.source.assembly_run,
-                    "--tag", self.source.tag, "--signature", "a" * 128]
+                    "--tag", self.source.tag]
             environment = {"GITHUB_REPOSITORY": FORK, "GITHUB_WORKFLOW_REF":
                            f"{FORK}/.github/workflows/release.yml@refs/heads/main",
                            "GITHUB_EVENT_NAME": "workflow_dispatch", "RUNNER_ENVIRONMENT": "github-hosted"}

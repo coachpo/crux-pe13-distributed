@@ -212,8 +212,7 @@ def docker_command(record_path, record, destination, image=IMAGE, code_root=ROOT
     task = validate_reference(context, next(iter(context['tasks'])) if assembly else record['task_id'])
     command = ['docker', '--context', 'orbstack', 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
                '--label', 'crux.local-replay=diagnostic-only']
-    kernel = str(Path(context['out_root']) / 'target/product/crux/obj/KERNEL_OBJ')
-    if not assembly and context.get('assembly_exports', {}).get(kernel) == task['id']:
+    if not assembly and context.get('kernel_producer') == task['id']:
         command += ['--cap-add', 'SYS_ADMIN', '--security-opt', 'apparmor=unconfined']
     mounts = [(Path(code_root) / name, '/opt/crux-code/' + name, True)
               for name in ('scripts', 'config', '.github/workflows', '.github/actions', 'local_replay')]
@@ -221,7 +220,6 @@ def docker_command(record_path, record, destination, image=IMAGE, code_root=ROOT
               (record['context']['path'], '/inputs/context.json', True),
               (destination, '/diagnostic-output', False)]
     if assembly:
-        mounts += [(Path(code_root) / name, '/opt/crux-code/' + name, True) for name in ('references', 'installer')]
         mounts.append((record['source_manifest']['path'], '/inputs/source-manifest.json', True))
     else:
         mounts += [(record[key]['path'], '/inputs/' + name, True) for key, name in
@@ -257,14 +255,10 @@ def dependency_arguments(context, task_id, root, explicit):
             for ident in expected]
 
 
-def snapshot_code(destination, root=ROOT, assembly=False):
+def snapshot_code(destination, root=ROOT):
     destination, root = Path(destination), Path(root)
     for name in ('scripts', 'config', '.github/workflows', '.github/actions', 'local_replay'):
         shutil.copytree(root / name, destination / name, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-    if assembly:
-        for name in ('references', 'installer'):
-            shutil.copytree(root / name, destination / name,
-                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'build'))
     return {'execution_digest': cloud_reuse.execution_digest(destination),
             'local_runner': {name: worker.digest(destination / 'local_replay' / name)
                              for name in LOCAL_CODE_FILES}}
@@ -295,7 +289,7 @@ def run(record_path, destination, image=IMAGE):
     # implementation outside the writable result mount, then retain its bytes.
     with tempfile.TemporaryDirectory(prefix='crux-local-code-', dir=destination.parent) as temporary:
         code = Path(temporary)
-        identity = snapshot_code(code, assembly=assembly)
+        identity = snapshot_code(code)
         if identity['execution_digest'] != record['execution_digest']:
             raise ValueError('Production implementation changed while being snapshotted')
         command = docker_command(record_path, record, destination, image_id, code)
@@ -326,7 +320,7 @@ def main():
     command.add_argument('--actions-context', type=Path,
                          help='Genuine origin context for Actions predecessors of a local preparation')
     command.add_argument('--output', required=True, type=Path)
-    command = commands.add_parser('prepare-assembly', help='Bind image/FIT/unsigned-payload diagnostics, without signing')
+    command = commands.add_parser('prepare-assembly', help='Bind the local OTA and image verification inputs')
     command.add_argument('--context', required=True, type=Path)
     command.add_argument('--source-manifest', required=True, type=Path)
     command.add_argument('--dependency-root', type=Path)

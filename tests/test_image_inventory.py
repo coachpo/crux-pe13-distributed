@@ -83,14 +83,14 @@ class ImageInventoryTest(unittest.TestCase):
                 'system': ['lib64/libkeystore2_aaid.so'], 'vendor': ['bin']}}))
             tree = {**TREE, '/': TREE['/'] + [('040755', 'bin')]}
             debugfs = fake_debugfs(directory, tree)
-            original = image_inventory.crux_zip.debugfs
-            image_inventory.crux_zip.debugfs = lambda: debugfs
+            original = image_inventory.verify_properties.resolve_tool
+            image_inventory.verify_properties.resolve_tool = lambda *_: debugfs
             try:
                 with self.assertRaisesRegex(SystemExit, 'libkeystore2_aaid.so'):
                     image_inventory.main(['--context', str(context), '--system', 'system.raw.img',
                                           '--vendor', 'vendor.raw.img', '--report', str(root / 'report.json')])
             finally:
-                image_inventory.crux_zip.debugfs = original
+                image_inventory.verify_properties.resolve_tool = original
             report = json.loads((root / 'report.json').read_text())
         self.assertEqual(report['system']['missing'], ['/system/lib64/libkeystore2_aaid.so'])
         self.assertEqual(report['vendor']['missing'], [])

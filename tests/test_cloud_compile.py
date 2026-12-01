@@ -659,8 +659,7 @@ class CloudCompileTests(unittest.TestCase):
         self.assertEqual(current["execution_id"], self.runner_env["GITHUB_RUN_ID"])
 
     def _prepare_short_source_context(self):
-        self.fresh_context["assembly_exports"] = {
-            str(self.out_root / "target/product/crux/obj/KERNEL_OBJ"): self.shard_id}
+        self.fresh_context["kernel_producer"] = self.shard_id
         self.fresh_context["source_selection"] = {"projects": [{
             "path": cloud_compile.SHORT_KERNEL_SOURCE_PROJECT, "revision": KERNEL_REVISION,
         }]}
@@ -704,7 +703,7 @@ class CloudCompileTests(unittest.TestCase):
 
     def test_validated_policy_does_not_mount_for_nonowner_and_wrong_policy_fails(self):
         self._prepare_short_source_context()
-        self.fresh_context["assembly_exports"][str(self.out_root / "target/product/crux/obj/KERNEL_OBJ")] = "w009-s009"
+        self.fresh_context["kernel_producer"] = "w009-s009"
         self.context_path.write_text(json.dumps(self.fresh_context))
         code, receipt = self.run_compile()
         self.assertEqual(code, 0, receipt.get("error"))

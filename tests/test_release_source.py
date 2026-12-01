@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import cloud_assemble
 import cloud_reuse
 import release_source as source
+import ota_delivery
 
 # These scripts take the repository they serve from the Actions runtime; a fork's name
 # proves nothing here is tied to the maintained repository.
@@ -32,8 +33,12 @@ BUILD = "2026110303"
 COMPILE_RUN = "42018017251"
 ASSEMBLY_RUN = "42059779500"
 TAG = "crux-pe13-2026110303-v1"
-COMMIT = "a" * 40
 WORKER = "b" * 40
+OTA = ota_delivery.ota_name(BUILD)
+OTA_BYTES = b"fixture ota"
+TARGET = f"aosp_crux-target_files-{BUILD}.zip"
+TARGET_SHA = "1" * 64
+GATE = {"post_build": ota_delivery.fingerprint(BUILD)}
 
 
 def sha(data):
@@ -61,60 +66,31 @@ def valid_summary():
 
 
 def make_artifact(producers, missing=None, bad_sum=False, bad_source=False, altered_asset=False,
-                  foreign_fit=False, serial="any"):
-    delivery, contents = {}, {}
-    for name in sorted(source.DELIVERY_ASSET_NAMES):
-        data = ("payload:" + name).encode()
-        contents[name] = data
-        delivery[name] = {"size": len(data), "sha256": sha(data)}
+                  foreign_ota=False):
+    data = b"wrong OTA for this build" if foreign_ota else OTA_BYTES
     record = {"schema_version": 1, "status": "success", "build_number": BUILD, "product": source.PRODUCT,
-              "delivery": delivery, "producers": producers,
+              "ota": {"name": OTA, "size": len(data), "sha256": sha(data)}, "producers": producers,
+              "target_files": {"name": TARGET, "size": 20, "sha256": TARGET_SHA},
               "source_selection": {"shard_run": "wrong" if bad_source else "2",
                                    "source_manifest_sha256": "0" * 64 if bad_source else "e" * 64,
                                    "build_number": BUILD, "target_product": "aosp_crux",
-                                   "target_build_variant": "userdebug",
+                                   "target_build_variant": "userdebug", "goals": ["otapackage"],
                                    "env": {"USE_CCACHE": "0", "CCACHE_DISABLE": "1",
-                                           "BUILD_FINGERPRINT":
-                                               f"Xiaomi/crux/crux:13/TQ3A.230901.001.B1/{BUILD}:userdebug/test-keys"}},
-              "fit_validation": {"release_ready": False, "development_adb": True},
-              "gates": {"images": {"boot": {"failures": []}, "recovery": {"failures": []}}}}
-    record_bytes = (json.dumps(record, indent=2) + "\n").encode()
-    sums = {name: item["sha256"] for name, item in delivery.items()}
-    sums["delivery-record.json"] = sha(record_bytes)
-    if bad_sum:
-        sums["boot.img"] = "0" * 64
-    sums_bytes = "".join(f"{value}  {name}\n" for name, value in sorted(sums.items())).encode()
-    receipt = {"schema_version": 1, "status": "success", "build_number": BUILD, "product": source.PRODUCT,
-               "assets": {name: item["sha256"] for name, item in delivery.items()}}
-    if altered_asset:
-        contents["boot.img"] = b"x" * len(contents["boot.img"])
-    payload = {"update-binary": b"\x7fELF installer", "README.txt": b"readme",
-               "system.raw.img.zst": b"system", "vendor.raw.img.zst": b"vendor",
-               "recovery-cepheus.itb": b"other FIT" if foreign_fit else contents["recovery-cepheus.itb"],
-               "rom-cepheus.itb": contents["rom-cepheus.itb"]}
-    fields = {"schema": "crux-install/1", "kind": "zip", "device": "crux", "product": source.PRODUCT,
-              "serialno": serial, "data_policy": "discard", "target_build": BUILD,
-              "fit.recovery.entry": "recovery-cepheus.itb", "fit.recovery.sha256": delivery["recovery-cepheus.itb"]["sha256"],
-              "fit.rom.entry": "rom-cepheus.itb", "fit.rom.sha256": delivery["rom-cepheus.itb"]["sha256"]}
-    manifest = "".join(f"{key}={value}\n" for key, value in fields.items()).encode()
-    payload["crux-install.txt"] = manifest
-    payload["payload.json"] = json.dumps({"manifest_sha256": sha(manifest),
-                                          "installer_sha256": sha(payload["update-binary"])}).encode()
+                                           "BUILD_FINGERPRINT": ota_delivery.fingerprint(BUILD)}},
+              "gates": {"ota": GATE, "properties": {"status": "success"}, "forbidden_text_checked": 2,
+                        "image_inventory": {"system": {"missing": []}, "vendor": {"missing": []}}}}
     result = BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_STORED) as archive:
-        for name, data in contents.items():
+        contents = {f"delivery/{OTA}": b"altered" if altered_asset else data,
+                    f"delivery/{OTA}.sha256": f"{'0' * 64 if bad_sum else sha(data)}  {OTA}\n",
+                    "assembly-receipt.json": json.dumps(record)}
+        for name, value in contents.items():
             if name != missing:
-                archive.writestr("delivery/" + name, data)
-        archive.writestr("delivery/delivery-record.json", record_bytes)
-        archive.writestr("delivery/SHA256SUMS", sums_bytes)
-        archive.writestr("assembly-receipt.json", json.dumps(receipt))
-        for name, data in payload.items():
-            if name != missing:
-                archive.writestr("zip-payload/" + name, data)
+                archive.writestr(name, value)
     return result.getvalue()
 
 
-def valid_context(summary, owner_count=8):
+def valid_context(summary, owner_count=4):
     """Build a compact compile context whose output-owner set is configurable."""
     producers = summary["producers"]
     task_ids = [producer["id"] for producer in producers]
@@ -126,13 +102,14 @@ def valid_context(summary, owner_count=8):
     out_root = "/tmp/accepted-out"
     product = out_root + "/target/product/crux"
     required_paths = [
+        product + "/" + OTA,
+        str(ota_delivery.target_files_path(Path(product), BUILD)),
         out_root + "/soong/build_number.txt",
         product + "/build_fingerprint.txt",
         product + "/obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop",
-        *(product + "/" + name + ".img" for name in ("boot", "recovery", "system", "vendor")),
-        product + "/obj/KERNEL_OBJ",
     ]
     owners = [producer["id"] for producer in producers[:owner_count]]
+    owner_index = (0, 0, 1, 2, 3)
     return {
         "schema_version": 1,
         "execution_id": COMPILE_RUN,
@@ -151,20 +128,25 @@ def valid_context(summary, owner_count=8):
         "waves": waves,
         "schedule_policy": summary['schedule_policy'],
         "tasks": task_by_id,
-        "assembly_exports": {path: owners[index % len(owners)] for index, path in enumerate(required_paths)},
+        "assembly_exports": {path: owners[owner_index[index] % len(owners)] for index, path in enumerate(required_paths)},
     }
 
 
-def add_reuse_provenance(summary, context):
+def add_reuse_provenance(summary, context, with_reuse):
     context['reuse_policy'] = {'schema_version': 1, 'version': 1, 'force_cold': False,
                                'execution_digest': 'f' * 64}
     reuse, output_identity = {}, {}
     for task_id, task in context['tasks'].items():
         task['input_identity'] = 'b' * 64
         task['reuse_descriptor'] = {'input_identity': 'b' * 64, 'execution_digest': 'f' * 64}
-        outputs = []
-        native = {'schema_version': 1, 'id': task_id, 'run_id': '41999999999',
-                  'worker_commit': 'c' * 40, 'manifest_sha256': task['manifest_sha256'],
+        outputs = [
+            {"path": path, "type": "file", "mode": 0o644,
+             "size": len(OTA_BYTES) if path.endswith(OTA) else 20,
+             "sha256": sha(OTA_BYTES) if path.endswith(OTA) else TARGET_SHA}
+            for path, owner in context["assembly_exports"].items() if owner == task_id
+        ]
+        native = {'schema_version': 1, 'id': task_id, 'run_id': '41999999999' if with_reuse else COMPILE_RUN,
+                  'worker_commit': 'c' * 40 if with_reuse else WORKER, 'manifest_sha256': task['manifest_sha256'],
                   'status': 'success', 'outputs': outputs,
                   'build_environment': {'CCACHE_DISABLE': '1'}}
         basis = cloud_reuse.content_basis(context, task_id, {'CCACHE_DISABLE': '1'}, {})
@@ -172,7 +154,7 @@ def add_reuse_provenance(summary, context):
                   'worker_commit': native['worker_commit'], 'task_id': task_id,
                   'receipt_sha256': cloud_reuse.digest(native), 'artifact_id': 123,
                   'artifact_digest': 'sha256:' + 'd' * 64}
-        reuse[task_id] = cloud_reuse.envelope(context, task_id, basis, native, origin)
+        reuse[task_id] = cloud_reuse.envelope(context, task_id, basis, native, origin if with_reuse else None)
         output_identity[task_id] = outputs
     summary['reuse'] = reuse
     summary['output_identity'] = output_identity
@@ -185,14 +167,13 @@ class ReleaseSourceTests(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def invoke(self, *, mutate_summary=None, mutate_context=None, mutate_record_producers=None,
-               mutate_assembly=None, bad_zip_digest=False, tag=TAG, manifest_build=BUILD,
-               sign=False, owner_count=8, with_reuse=False, cold_retry_of=None, **kwargs):
+               mutate_assembly=None, bad_zip_digest=False, tag=TAG,
+               owner_count=4, with_reuse=False, cold_retry_of=None, **kwargs):
         summary = valid_summary()
         if mutate_summary:
             mutate_summary(summary)
         context = valid_context(summary, owner_count)
-        if with_reuse:
-            add_reuse_provenance(summary, context)
+        add_reuse_provenance(summary, context, with_reuse)
         if cold_retry_of is not None:
             context.setdefault('reuse_policy', {})['cold_retry_of'] = str(cold_retry_of)
         _, expected_owners = cloud_assemble.required_exports(context)
@@ -208,15 +189,11 @@ class ReleaseSourceTests(unittest.TestCase):
         context_zip = BytesIO()
         with zipfile.ZipFile(context_zip, "w") as archive:
             archive.writestr("context.json", json.dumps(context))
-        manifest_zip = BytesIO()
-        with zipfile.ZipFile(manifest_zip, "w") as archive:
-            archive.writestr("crux-install.txt", f"schema=crux-install/1\nkind=zip\nproduct={source.PRODUCT}\n"
-                                                 f"serialno=any\ndata_policy=discard\ntarget_build={manifest_build}\n")
         assembly_zip = make_artifact(record_producers, **kwargs)
         runs = {
             ASSEMBLY_RUN: {"id": int(ASSEMBLY_RUN), "conclusion": "success", "status": "completed",
                            "event": "workflow_dispatch", "head_branch": "main", "path": source.ASSEMBLY_WORKFLOW,
-                           "display_title": "Verify fresh PE13 compilation " + COMPILE_RUN, "head_sha": COMMIT},
+                           "display_title": "Verify fresh PE13 compilation " + COMPILE_RUN, "head_sha": WORKER},
             COMPILE_RUN: {"id": int(COMPILE_RUN), "conclusion": "success", "status": "completed",
                           "event": "workflow_dispatch", "head_branch": "main", "path": source.COMPILE_WORKFLOW,
                           "display_title": ("Fresh PE13 compile " + BUILD +
@@ -230,39 +207,26 @@ class ReleaseSourceTests(unittest.TestCase):
             return {name: {"id": ident, "name": name, "digest": "sha256:" + ("f" * 64 if wrong else sha(data)),
                            "size_in_bytes": len(data), "expired": False}}
 
-        inventory = {ASSEMBLY_RUN: {**info(77, f"cloud-fresh-rom-{COMPILE_RUN}", assembly_zip, wrong=bad_zip_digest),
-                                    **info(88, source.ZIP_MANIFEST_ARTIFACT, manifest_zip.getvalue())},
+        inventory = {ASSEMBLY_RUN: info(77, f"cloud-fresh-rom-{COMPILE_RUN}", assembly_zip, wrong=bad_zip_digest),
                      COMPILE_RUN: {**info(66, "cloud-fresh-build-summary", summary_zip.getvalue()),
                                    **info(67, "cloud-build-context", context_zip.getvalue())}}
         data_by_id = {"77": assembly_zip, "66": summary_zip.getvalue(),
-                      "67": context_zip.getvalue(), "88": manifest_zip.getvalue()}
+                      "67": context_zip.getvalue()}
         with mock.patch.dict("os.environ", {"GH_TOKEN": "test-token"}), \
                 mock.patch.object(source, "_json_api", side_effect=lambda path, _: runs[path.rsplit("/", 1)[1]]), \
                 mock.patch.object(source.cloud_layers, "artifact_inventory", side_effect=lambda run, *_: inventory[run]), \
                 mock.patch.object(source.cloud_layers, "_open_retry",
-                                  side_effect=lambda request: BytesIO(data_by_id[request.full_url.split("/")[-2]])):
+                                  side_effect=lambda request: BytesIO(data_by_id[request.full_url.split("/")[-2]])), \
+                mock.patch.object(ota_delivery, "verify_ota", return_value=GATE):
             work = Path(tempfile.mkdtemp(dir=self.root))
-            if sign:
-                return source.signing_manifest(ASSEMBLY_RUN, work)
             return source.verify_source(ASSEMBLY_RUN, tag, work)
 
-    def test_signing_manifest_is_the_install_manifest_of_the_assembly_build(self):
-        build, manifest = self.invoke(sign=True)
-        self.assertEqual(build, BUILD)
-        self.assertIn(f"target_build={BUILD}\n", manifest.read_text())
-
-    def test_signing_refuses_another_build_or_an_unsuccessful_assembly(self):
-        with self.assertRaisesRegex(source.SourceError, "identity-free clean-install package"):
-            self.invoke(sign=True, manifest_build="2026110304")
-        with self.assertRaisesRegex(source.SourceError, "did not complete successfully"):
-            self.invoke(sign=True, mutate_assembly=lambda run: run.update(conclusion="failure"))
-
-    def test_verifies_lineage_delivery_and_payload(self):
+    def test_verifies_lineage_and_ota(self):
         result = self.invoke()
-        self.assertEqual((result.compile_run, result.assembly_commit, result.build), (COMPILE_RUN, COMMIT, BUILD))
-        self.assertEqual(set(path.name for path in result.payload.iterdir()), set(source.PAYLOAD_NAMES))
-        self.assertEqual(result.manifest_sha256, sha((result.payload / "crux-install.txt").read_bytes()))
-        self.assertIsNone(result.reuse_provenance)
+        self.assertEqual((result.compile_run, result.assembly_commit, result.build), (COMPILE_RUN, WORKER, BUILD))
+        self.assertEqual(result.ota.name, OTA)
+        self.assertEqual(result.ota_sha256, sha(result.ota.read_bytes()))
+        self.assertEqual(result.reuse_provenance["w000-s000"]["mode"], "built")
 
     def test_verified_build_exposes_compact_reuse_origin_map(self):
         result = self.invoke(with_reuse=True)
@@ -300,7 +264,7 @@ class ReleaseSourceTests(unittest.TestCase):
                                      self.root, 'token')
 
     def test_assembly_producer_set_is_derived_from_output_owners_not_a_fixed_count(self):
-        for owner_count in (4, 6, 8):
+        for owner_count in (1, 2, 4):
             with self.subTest(owner_count=owner_count):
                 self.assertEqual(self.invoke(owner_count=owner_count).compile_run, COMPILE_RUN)
 
@@ -313,7 +277,7 @@ class ReleaseSourceTests(unittest.TestCase):
                 **summary["producers"][-1], "id": "w999-s000", "artifact": "shard-w999-s000"}),
         }
         for label, mutate in mutations.items():
-            with self.subTest(label=label), self.assertRaisesRegex(source.SourceError, "producer IDs differ"):
+            with self.subTest(label=label), self.assertRaisesRegex(source.SourceError, "producer bindings differ"):
                 self.invoke(mutate_record_producers=mutate)
 
     def test_rejects_an_assembly_producer_with_foreign_compile_binding(self):
@@ -383,26 +347,25 @@ class ReleaseSourceTests(unittest.TestCase):
                                                {'head_sha': WORKER}, BUILD)
 
     def test_rejects_missing_assembly_role_and_owner_outside_compile_context(self):
-        def missing_system_image(context):
-            context["assembly_exports"].pop("/tmp/accepted-out/target/product/crux/system.img")
+        def missing_ota(context):
+            context["assembly_exports"].pop("/tmp/accepted-out/target/product/crux/" + OTA)
 
         with self.assertRaisesRegex(source.SourceError, "invalid assembly output owners"):
-            self.invoke(mutate_context=missing_system_image)
+            self.invoke(mutate_context=missing_ota)
 
-        def foreign_kernel_owner(context):
-            context["assembly_exports"]["/tmp/accepted-out/target/product/crux/obj/KERNEL_OBJ"] = "w999-s000"
+        def foreign_owner(context):
+            context["assembly_exports"]["/tmp/accepted-out/target/product/crux/" + OTA] = "w999-s000"
 
-        with self.assertRaisesRegex(source.SourceError, "outside the successful compile task inventory"):
-            self.invoke(mutate_context=foreign_kernel_owner)
+        with self.assertRaisesRegex(source.SourceError, "outside the accepted plan"):
+            self.invoke(mutate_context=foreign_owner)
 
-        def split_kernel_child(context):
-            kernel = "/tmp/accepted-out/target/product/crux/obj/KERNEL_OBJ"
-            owner = context["assembly_exports"][kernel]
-            other = next(ident for ident in context["tasks"] if ident != owner)
-            context["assembly_exports"][kernel + "/vmlinux"] = other
+        def split_packaging(context):
+            artifact = "/tmp/accepted-out/target/product/crux/" + OTA
+            context["assembly_exports"][artifact] = next(
+                ident for ident in context["tasks"] if ident != context["assembly_exports"][artifact])
 
-        with self.assertRaisesRegex(source.SourceError, "Kernel child is not owned"):
-            self.invoke(mutate_context=split_kernel_child)
+        with self.assertRaisesRegex(source.SourceError, "one packaging task"):
+            self.invoke(mutate_context=split_packaging)
 
     def test_rejects_wrong_tag_workflow_or_failed_assembly(self):
         with self.assertRaisesRegex(source.SourceError, "invalid release tag"):
@@ -421,24 +384,22 @@ class ReleaseSourceTests(unittest.TestCase):
             self.invoke(mutate_summary=lambda summary: summary["producers"][0].update(run_id="3"))
 
     def test_rejects_incomplete_artifacts(self):
-        for missing in ("vendor.img", "system.raw.img.zst"):
+        for missing in (f"delivery/{OTA}.sha256", f"delivery/{OTA}"):
             with self.subTest(missing=missing), self.assertRaisesRegex(source.SourceError, "missing required files"):
                 self.invoke(missing=missing)
 
     def test_rejects_bad_or_altered_delivery_bytes(self):
         for kwargs in ({"bad_sum": True}, {"altered_asset": True}):
-            with self.subTest(**kwargs), self.assertRaisesRegex(source.SourceError, "asset digest differs"):
+            with self.subTest(**kwargs), self.assertRaisesRegex(source.SourceError, "checksum asset|OTA bytes differ"):
                 self.invoke(**kwargs)
 
     def test_rejects_source_selection_not_bound_to_fresh_compile(self):
         with self.assertRaises(source.SourceError):
             self.invoke(bad_source=True)
 
-    def test_rejects_a_payload_that_is_not_this_build(self):
-        with self.assertRaisesRegex(source.SourceError, "recovery FIT is not the verified assembly FIT"):
-            self.invoke(foreign_fit=True)
-        with self.assertRaisesRegex(source.SourceError, "identity-free clean-install package"):
-            self.invoke(serial="0123abcd")
+    def test_rejects_an_ota_with_consistent_assembly_receipt_but_wrong_compile_bytes(self):
+        with self.assertRaisesRegex(source.SourceError, "differs from its admitted compile export"):
+            self.invoke(foreign_ota=True)
 
     def test_summary_requires_every_task_and_every_declared_actual_wave(self):
         def grow(summary):

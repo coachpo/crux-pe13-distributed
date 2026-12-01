@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a fresh assembly artifact and its ZIP payload come from successful source runs."""
+"""Verify that a fresh assembly artifact and its OTA come from successful source runs."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,6 +13,7 @@ import zipfile
 
 import cloud_layers
 import cloud_schedule
+import ota_delivery
 
 
 API = cloud_layers.API
@@ -25,13 +26,7 @@ def repository():
     """The repository this workflow runs in (owner/name), which holds its runs and releases."""
     return os.environ["GITHUB_REPOSITORY"]
 COMPILE_TITLE_RE = re.compile(r"Fresh PE13 compile ([0-9]{10})(?: cold retry of ([1-9][0-9]*))?")
-ZIP_MANIFEST_ARTIFACT = "zip-manifest"
 TAG_RE = re.compile(r"crux-pe13-([0-9]{10})-v([1-9][0-9]*)")
-DELIVERY_NAMES = ("delivery-record.json", "SHA256SUMS", "boot.img", "recovery.img",
-                  "rom-cepheus.itb", "recovery-cepheus.itb", "system.img.zst", "vendor.img")
-DELIVERY_ASSET_NAMES = frozenset(DELIVERY_NAMES) - {"delivery-record.json", "SHA256SUMS"}
-PAYLOAD_NAMES = ("update-binary", "crux-install.txt", "README.txt", "recovery-cepheus.itb",
-                 "rom-cepheus.itb", "system.raw.img.zst", "vendor.raw.img.zst", "payload.json")
 MAX_MEMBER_SIZE = 4 * 1024 * 1024 * 1024
 
 
@@ -59,13 +54,13 @@ class ReuseContentError(SourceError):
 class VerifiedBuild:
     tag: str
     build: str
-    payload: Path
+    ota: Path
     assembly_commit: str
     assembly_run: str
     compile_run: str
     artifact_id: int
     artifact_digest: str
-    manifest_sha256: str
+    ota_sha256: str
     reuse_provenance: dict | None = None
 
 
@@ -89,20 +84,6 @@ def sha256(path) -> str:
 def parse_tag(tag):
     match = TAG_RE.fullmatch(tag or "")
     return {"build": match.group(1), "version": int(match.group(2))} if match else None
-
-
-def parse_sums(text: str) -> dict[str, str]:
-    sums = {}
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("  ", 1)
-        _require(len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]),
-                 "invalid SHA256SUMS line: " + line)
-        _require(parts[1] not in sums, "duplicate SHA256SUMS entry: " + parts[1])
-        sums[parts[1]] = parts[0]
-    _require(bool(sums), "empty SHA256SUMS")
-    return sums
 
 
 def _token() -> str:
@@ -283,6 +264,7 @@ def _lineage(assembly_run: str, token: str):
     _require(assembly.get("display_title") == "Verify fresh PE13 compilation " + compile_run,
              "assembly run title does not match its cold compilation artifact")
     compile = _run(compile_run, COMPILE_WORKFLOW, token)
+    _require(compile.get("head_sha") == assembly.get("head_sha"), "assembly and compile pipeline commits differ")
     match = COMPILE_TITLE_RE.fullmatch(compile.get("display_title") or "")
     _require(match is not None, "compile run title does not name its build number")
     return assembly, inventory, artifact_name, compile_run, compile, match.group(1)
@@ -293,28 +275,9 @@ def assembly_build(assembly_run: str) -> str:
     return _lineage(assembly_run, _token())[-1]
 
 
-def signing_manifest(assembly_run: str, work: Path) -> tuple[str, Path]:
-    """Download the install manifest a successful assembly retained for signing.
-
-    Only the identity fields are checked here; the release verifies the whole payload
-    and the signature over these exact bytes before it publishes anything.
-    """
-    work = Path(work)
-    _require(work.is_dir() and not any(work.iterdir()), "signing work directory must be empty")
-    token = _token()
-    _, inventory, _, _, _, build = _lineage(assembly_run, token)
-    zip_path, _ = _download_zip(_artifact(inventory, ZIP_MANIFEST_ARTIFACT), work, token)
-    manifest = _read_members(zip_path, {"crux-install.txt"}, work / "manifest")["crux-install.txt"]
-    zip_path.unlink()
-    _manifest_fields(manifest.read_bytes(), build)
-    return build, manifest
-
-
 def _assembly_producer_bindings(context: dict, summary: dict, compile_run: str,
                                 compile: dict, build: str) -> dict[str, dict]:
     """Derive the exact assembly owner set from the same successful compile context."""
-    # Keep the key-bearing manifest-signing path from importing assembly/compile
-    # planning code it does not use.
     import cloud_assemble
     import cloud_build_plan
 
@@ -409,11 +372,7 @@ def _assembly_producer_bindings(context: dict, summary: dict, compile_run: str,
 
 
 def verify_source(assembly_run: str, tag: str, work: Path) -> VerifiedBuild:
-    """Download and verify the fresh assembly artifact, its same-run lineage and ZIP payload.
-
-    `work` must be a new existing empty directory. The returned payload directory holds
-    the verified crux_zip.py payload of this build, under `zip-payload/`.
-    """
+    """Verify the OTA and its identity against the successful compilation."""
     work = Path(work)
     _require(work.is_dir() and not any(work.iterdir()), "source verification work directory must be empty")
     parsed = parse_tag(tag)
@@ -448,107 +407,76 @@ def verify_source(assembly_run: str, tag: str, work: Path) -> VerifiedBuild:
 
     artifact = _artifact(inventory, artifact_name)
     zip_path, zip_digest = _download_zip(artifact, work, token)
-    names = ({"delivery/" + name for name in DELIVERY_NAMES} | {"zip-payload/" + name for name in PAYLOAD_NAMES}
-             | {"assembly-receipt.json"})
+    name = ota_delivery.ota_name(build)
     try:
-        _read_members(zip_path, names, work)
+        _read_members(zip_path, {f"delivery/{name}", f"delivery/{name}.sha256", "assembly-receipt.json"}, work)
         zip_path.unlink()
-        record = _verify_delivery(parsed["build"], work, summary, assembly_producers)
-        manifest_sha = _verify_payload(parsed["build"], work / "zip-payload", record)
-    except (SourceError, ValueError, KeyError, TypeError) as error:
+        ota, ota_sha = _verify_delivery(build, work, summary, assembly_producers, context)
+    except (ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
+        if reused_tasks:
+            raise ReuseContentError(str(error), execution_id=compile_run,
+                                    worker_commit=compile["head_sha"], build_number=build,
+                                    reused_tasks=reused_tasks) from error
+        raise SourceError(str(error)) from error
+    except SourceError as error:
         if reused_tasks and not isinstance(error, SourceTransportError):
             raise ReuseContentError(str(error), execution_id=compile_run,
                                     worker_commit=compile["head_sha"], build_number=build,
                                     reused_tasks=reused_tasks) from error
         raise
-    return VerifiedBuild(tag, parsed["build"], work / "zip-payload", assembly["head_sha"], assembly_run,
-                         compile_run, artifact["id"], zip_digest, manifest_sha, reuse_provenance)
+    return VerifiedBuild(tag, build, ota, assembly["head_sha"], assembly_run,
+                         compile_run, artifact["id"], zip_digest, ota_sha, reuse_provenance)
 
 
-def _verify_delivery(build: str, work: Path, summary: dict,
-                     assembly_producers: dict[str, dict]) -> dict:
-    delivery_dir = work / "delivery"
-    record = json.loads((delivery_dir / "delivery-record.json").read_text())
-    sums = parse_sums((delivery_dir / "SHA256SUMS").read_text())
+def _verify_delivery(build, work, summary, assembly_producers, context):
+    import cloud_assemble
+
     receipt = json.loads((work / "assembly-receipt.json").read_text())
-    _require(isinstance(receipt, dict) and isinstance(record, dict),
-             "assembly receipt or delivery record is malformed")
-    _require(receipt.get("schema_version") == 1 and receipt.get("status") == "success"
-             and receipt.get("build_number") == build and receipt.get("product") == PRODUCT,
-             "assembly receipt does not match successful requested build")
-    _require(record.get("schema_version") == 1 and record.get("status") == "success"
-             and record.get("build_number") == build and record.get("product") == PRODUCT,
-             "delivery record does not match successful requested build")
-    source_selection = record.get("source_selection")
+    _require(isinstance(receipt, dict) and receipt.get("schema_version") == 1
+             and receipt.get("status") == "success" and receipt.get("build_number") == build
+             and receipt.get("product") == PRODUCT,
+             "assembly receipt does not match the successful requested build")
+    source = receipt.get("source_selection")
     fresh = summary["fresh_build"]
-    _require(isinstance(source_selection, dict)
-             and source_selection.get("shard_run") == fresh["shard_run"]
-             and source_selection.get("source_manifest_sha256") == fresh["source_manifest_sha256"]
-             and source_selection.get("build_number") == build
-             and source_selection.get("target_product") == "aosp_crux"
-             and source_selection.get("target_build_variant") == "userdebug",
-             "delivery source selection differs from the successful compile summary")
-    source_env = source_selection.get("env", {})
-    _require(isinstance(source_env, dict) and source_env.get("USE_CCACHE") == "0"
-             and source_env.get("CCACHE_DISABLE") == "1"
-             and str(source_env.get("BUILD_FINGERPRINT", "")).endswith(f"/{build}:userdebug/test-keys"),
-             "delivery source selection is not a ccache-free Dev test-keys build of this number")
-    assets = record.get("delivery")
-    _require(isinstance(assets, dict) and set(assets) == DELIVERY_ASSET_NAMES,
-             "delivery record has an incomplete asset set")
-    _require(set(sums) == DELIVERY_ASSET_NAMES | {"delivery-record.json"},
-             "SHA256SUMS and delivery assets differ")
-    _require(sums["delivery-record.json"] == sha256(delivery_dir / "delivery-record.json"),
-             "delivery record digest differs from SHA256SUMS")
-    receipt_assets = receipt.get("assets")
-    _require(isinstance(receipt_assets, dict) and set(receipt_assets) == set(assets),
-             "assembly receipt asset inventory mismatch")
-    record_producers = record.get("producers")
-    _require(isinstance(record_producers, list) and assembly_producers
-             and all(isinstance(item, dict) and isinstance(item.get("id"), str) for item in record_producers),
-             "delivery record has invalid assembly producer bindings")
-    producer_ids = [item["id"] for item in record_producers]
-    _require(len(producer_ids) == len(assembly_producers)
-             and len(set(producer_ids)) == len(producer_ids)
-             and set(producer_ids) == set(assembly_producers),
-             "delivery producer IDs differ from graph-derived assembly owners")
-    _require(all(item == assembly_producers[item["id"]] for item in record_producers),
-             "delivery producer bindings differ from the successful compile context")
-    for name in sorted(DELIVERY_ASSET_NAMES):
-        path = delivery_dir / name
-        digest = sha256(path)
-        _require(sums.get(name) == digest, "asset digest differs from SHA256SUMS: " + name)
-        _require(path.stat().st_size == assets[name].get("size") and assets[name].get("sha256") == digest
-                 and receipt_assets[name] == digest, "delivery asset differs from its record: " + name)
-    fit = record.get("fit_validation", {})
-    _require(fit.get("release_ready") is False and fit.get("development_adb") is True,
-             "the FITs are not the development ADB profile")
-    images = record.get("gates", {}).get("images", {})
-    _require(all(images.get(role, {}).get("failures") == [] for role in ("boot", "recovery")),
-             "an image gate failed")
-    return record
+    _require(isinstance(source, dict) and source.get("shard_run") == fresh["shard_run"]
+             and source.get("source_manifest_sha256") == fresh["source_manifest_sha256"]
+             and source.get("build_number") == build and source.get("goals") == list(ota_delivery.GOALS)
+             and source.get("target_product") == ota_delivery.PRODUCT
+             and source.get("target_build_variant") == "userdebug",
+             "assembly source selection differs from the successful compile summary")
+    env = source.get("env", {})
+    expected_fingerprint = ota_delivery.fingerprint(build)
+    _require(isinstance(env, dict) and env.get("USE_CCACHE") == "0" and env.get("CCACHE_DISABLE") == "1"
+             and env.get("BUILD_FINGERPRINT") == expected_fingerprint,
+             "assembly source profile differs from the requested userdebug testkey build")
+    producer_list = receipt.get("producers")
+    _require(isinstance(producer_list, list) and len(producer_list) == len(assembly_producers)
+             and all(isinstance(item, dict) and isinstance(item.get("id"), str) for item in producer_list)
+             and {item["id"]: item for item in producer_list} == assembly_producers,
+             "assembly producer bindings differ from the successful compile context")
 
-
-def _manifest_fields(text: bytes, build: str) -> dict:
-    fields = dict(line.split("=", 1) for line in text.decode().splitlines() if "=" in line)
-    _require(fields.get("schema") == "crux-install/1" and fields.get("kind") == "zip"
-             and fields.get("product") == PRODUCT and fields.get("target_build") == build
-             and fields.get("serialno") == "any" and fields.get("data_policy") == "discard",
-             "the ZIP payload manifest is not this build's identity-free clean-install package")
-    return fields
-
-
-def _verify_payload(build: str, payload: Path, record: dict) -> str:
-    text = (payload / "crux-install.txt").read_bytes()
-    fields = _manifest_fields(text, build)
-    delivery = record["delivery"]
-    for role, name in (("recovery", "recovery-cepheus.itb"), ("rom", "rom-cepheus.itb")):
-        _require(fields.get(f"fit.{role}.entry") == name
-                 and fields.get(f"fit.{role}.sha256") == delivery[name]["sha256"] == sha256(payload / name),
-                 f"the ZIP payload {role} FIT is not the verified assembly FIT")
-    record_path = payload / "payload.json"
-    payload_record = json.loads(record_path.read_text())
-    _require(payload_record.get("manifest_sha256") == hashlib.sha256(text).hexdigest()
-             and payload_record.get("installer_sha256") == sha256(payload / "update-binary"),
-             "payload.json does not describe this payload")
-    return hashlib.sha256(text).hexdigest()
+    name = ota_delivery.ota_name(build)
+    ota = work / "delivery" / name
+    ota_sha = sha256(ota)
+    spec = {"name": name, "size": ota.stat().st_size, "sha256": ota_sha}
+    _require(receipt.get("ota") == spec, "OTA bytes differ from the assembly receipt")
+    _require((ota.parent / (name + ".sha256")).read_text() == f"{ota_sha}  {name}\n",
+             "OTA checksum asset does not identify the assembled OTA")
+    product = Path(context["out_root"]) / "target/product/crux"
+    target = ota_delivery.target_files_path(product, build)
+    exports, _ = cloud_assemble.required_exports(context)
+    for artifact, recorded in ((product / name, spec), (target, receipt.get("target_files"))):
+        rows = summary["output_identity"][exports[str(artifact)]]
+        matches = [row for row in rows if row.get("path") == str(artifact)]
+        _require(len(matches) == 1 and matches[0].get("type") == "file"
+                 and recorded == {"name": artifact.name, "size": matches[0].get("size"),
+                                  "sha256": matches[0].get("sha256")},
+                 f"{artifact.name} differs from its admitted compile export")
+    actual_gates = ota_delivery.verify_ota(ota, build, expected_fingerprint)
+    gates = receipt.get("gates", {})
+    _require(gates.get("ota") == actual_gates and gates.get("properties", {}).get("status") == "success"
+             and type(gates.get("forbidden_text_checked")) is int and gates["forbidden_text_checked"] > 0
+             and all(gates.get("image_inventory", {}).get(p, {}).get("missing") == []
+                     for p in ota_delivery.BLOCK_PARTITIONS),
+             "assembly did not pass the OTA, image or privacy gates")
+    return ota, ota_sha

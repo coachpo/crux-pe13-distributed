@@ -14,6 +14,7 @@ import subprocess
 import cloud_artifacts
 import cloud_schedule
 import image_inventory
+import ota_delivery
 from cloud_license_inputs import LicenseMetadataReads
 from cloud_rust_native import rust_native_file_reads
 from cloud_source_reads import iter_invocations
@@ -351,24 +352,25 @@ def compose_context(shards, plan, waves, tasks, receipt, source_manifest_path, g
     if sha(source_manifest_path) != manifest_sha:
         raise ValueError('Source revision declaration differs from the admitted capsules')
     manifest = read(source_manifest_path)
-    suffixes = ('/boot.img', '/recovery.img', '/system.img', '/vendor.img', '/ramdisk.img',
-                '/ramdisk-recovery.img', '/soong/build_number.txt', '/build_fingerprint.txt',
-                '/buildinfo.prop', '/obj/KERNEL_OBJ')
-    exports = {path: owner for path, owner in plan['export_producers'].items() if path.endswith(suffixes)}
-    kernel = receipt['out_root'] + '/target/product/crux/obj/KERNEL_OBJ'
-    if kernel not in exports:
+    root = Path(receipt['out_root'])
+    product = root / 'target/product/crux'
+    required_exports = {
+        str(root / 'soong/build_number.txt'), str(product / 'build_fingerprint.txt'),
+        str(product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop'),
+        str(ota_delivery.target_files_path(product, build_number)),
+        str(product / ota_delivery.ota_name(build_number)),
+    }
+    exports = {path: plan['export_producers'][path] for path in sorted(required_exports)}
+    kernel = str(product / 'obj/KERNEL_OBJ')
+    if kernel not in plan['export_producers']:
         raise ValueError('Admitted plan does not export its paired kernel tree')
-    for member in ('arch/arm64/boot/Image', 'vmlinux', 'System.map', '.config',
-                   'arch/arm64/boot/dts/qcom/sm8150.dtb', 'arch/arm64/boot/dts/qcom/sm8150-v2.dtb',
-                   'arch/arm64/boot/dts/qcom/sm8150p.dtb', 'arch/arm64/boot/dts/qcom/sm8150p-v2.dtb',
-                   'arch/arm64/boot/dts/qcom/crux-sm8150-overlay.dtbo', 'include/config/kernel.release'):
-        exports[kernel + '/' + member] = exports[kernel]
     buildinfo = {key: value.replace(receipt['out_root'], 'OUT') for key, value in buildinfo.items()}
     context = {'schema_version': 1, 'build_number': build_number,
                'source_root': receipt['source_root'], 'out_root': receipt['out_root'],
                'source_manifest_sha256': manifest_sha, 'plan_sha256': plan_sha,
                'graph_index': {key: receipt['pruned_database'][key] for key in ('bytes', 'sha256')},
                'waves': waves, 'tasks': tasks, 'assembly_exports': exports,
+               'kernel_producer': plan['export_producers'][kernel],
                'image_inventory': image_inventory.declared(owners, receipt['out_root']),
                'schedule_policy': plan['partition_policy'],
                'reuse_policy': reuse_policy,

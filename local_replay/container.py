@@ -94,8 +94,7 @@ def execute():
         directories.append(directory); paths[ident] = directory
     runtime = cloud_compile._verify_runtime_inputs(task, receipts, paths)
     alias = None
-    kernel = str(out / 'target/product/crux/obj/KERNEL_OBJ')
-    if context.get('assembly_exports', {}).get(kernel) == task_id:
+    if context.get('kernel_producer') == task_id:
         if context.get('kernel_source_alias') != cloud_compile.SHORT_KERNEL_SOURCE_POLICY:
             raise ValueError('Unknown kernel alias policy')
         kernel_source, revision = cloud_compile._validate_short_kernel_source(context, task_id, source)

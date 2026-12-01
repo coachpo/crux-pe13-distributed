@@ -307,8 +307,7 @@ def _verify_runtime_inputs(task: dict, dependency_receipts: dict,
 
 
 def _validate_short_kernel_source(context: dict, shard_id: str, source_root: Path) -> tuple[Path, str]:
-    kernel_output = str(Path(context["out_root"]) / "target/product/crux/obj/KERNEL_OBJ")
-    if context.get("assembly_exports", {}).get(kernel_output) != shard_id:
+    if context.get("kernel_producer") != shard_id:
         raise CompileError("Short-source mode is restricted to the task owning the kernel output")
     projects = context.get("source_selection", {}).get("projects", [])
     pins = {project.get("path"): project.get("revision") for project in projects
@@ -350,8 +349,7 @@ def compile_shard(context_path: Path, shard_id: str, output_dir: Path,
     environment = dict(os.environ if environment is None else environment)
     context = worker.read_json(context_path)
     context, fresh_identity = validate_context(context, shard_id, environment)
-    kernel_output = str(Path(context["out_root"]) / "target/product/crux/obj/KERNEL_OBJ")
-    owns_kernel_output = context.get("assembly_exports", {}).get(kernel_output) == shard_id
+    owns_kernel_output = context.get("kernel_producer") == shard_id
     alias_policy = context.get("kernel_source_alias")
     if alias_policy is not None and alias_policy != SHORT_KERNEL_SOURCE_POLICY:
         raise CompileError("Context kernel_source_alias policy is not the validated probe policy")

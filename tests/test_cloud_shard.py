@@ -119,6 +119,44 @@ class CloudShardTests(unittest.TestCase):
         profile = mutation.publish()
         self.assertEqual([item['producer'] for item in profile['command_adaptations']], [self.other])
 
+    def test_target_files_keeps_install_staging_and_exports_both_packaging_products(self):
+        out = self.root / 'out'
+        product = out / 'target/product/crux'
+        build = '2026120150'
+        target = shard.ota_delivery.target_files_path(product, build)
+        ota = product / shard.ota_delivery.ota_name(build)
+        library = product / 'vendor/lib64/example.so'
+        binary = product / 'vendor/bin/example'
+        ninja = self.root / 'ota.ninja'
+        ninja.write_text(
+            'rule r\n  command = touch $out\n'
+            f'build {library}: r\n'
+            f'build {binary}: r || {library}\n'
+            f'build {target}: r {binary}\n'
+            f'build {ota}: r {target}\n'
+            f'build otapackage: phony {ota}\n')
+        db = self.root / 'ota.sqlite'
+        shard.graph.index_graph(ninja, self.source, db)
+        shard.graph.augment_graph(db, {'schema_version': 1, 'groups': [[str(target), str(ota)]]})
+        current = shard.graph.Graph(db)
+        records, producers = current.edge_records(current.closure(['otapackage'])['edge_ids'])
+        imports = shard.target_files_staging_dependencies(records, producers, out, target)
+        current.db.close()
+        self.assertEqual(imports, {producers[str(target)]: [str(library)]})
+        mutation = shard.Mutations(db)
+        mutation.dependencies(imports, 'installed target-files staging inputs')
+        mutation.publish()
+        current = shard.graph.Graph(db)
+        try:
+            policy = json.loads((Path(__file__).parents[1] / 'config/cloud-sharding-profile.json').read_text())
+            plan = current.shard(['otapackage'], self.root / 'ota-plan', out_root=out,
+                                 partition_profile=policy, extra_exports=(str(target),))
+        finally:
+            current.db.close()
+        self.assertEqual(plan['terminal_outputs'], [str(ota)])
+        self.assertEqual(plan['export_producers'][str(ota)], plan['export_producers'][str(target)])
+        self.assertEqual(plan['wave_count'], 2)
+
     def test_system_tree_readers_import_transitive_installed_files_across_shards(self):
         out = self.root / 'out'
         product = out / 'target/product/crux'

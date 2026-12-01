@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 
-import crux_zip
+import verify_properties
 
 # Image path of each staging tree's root: system images hold /system, vendor
 # images are the vendor tree itself.
@@ -40,7 +40,7 @@ def declared(outputs, out_root):
 
 def image_paths(image, debugfs=None):
     """Every file, directory and link path in an ext4 image, listed one directory level per debugfs run."""
-    debugfs = debugfs or crux_zip.debugfs()
+    debugfs = debugfs or verify_properties.resolve_tool("debugfs", "--debugfs")
     paths, level = set(), ['/']
     while level:
         if any('"' in directory or '\n' in directory for directory in level):

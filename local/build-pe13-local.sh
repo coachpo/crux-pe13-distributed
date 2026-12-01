@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# Build one local PE13 B batch (PRODUCT-userdebug) in OrbStack cruxbuild.
+# Build one local PE13 B batch (aosp_crux-userdebug) in OrbStack cruxbuild.
 #
-#   build-pe13-local.sh [--product PRODUCT] [--seed-from STATE | --resume] BUILD_NUMBER STATE_DIR EVIDENCE_DIR [MARKER [PATCH...]]
+#   build-pe13-local.sh [--seed-from STATE | --resume] BUILD_NUMBER STATE_DIR EVIDENCE_DIR [MARKER [PATCH...]]
 #
-# PRODUCT is aosp_crux (default; U-Boot route: boot, recovery, system and vendor
-# images for the signed TWRP ZIP) or aosp_pe_crux (stock-ABL route: the standard
-# non-A/B OTA package with its target-files). Give each product its own cache.
 # Run inside cruxbuild as the user that owns the PE and kernel checkouts in its home. BUILD_NUMBER has 10 digits. STATE_DIR is a
 # new managed cache, or --resume selects an existing managed cache. --seed-from
 # clones only android-out with mandatory reflinks; the seed is never built into.
@@ -40,13 +37,8 @@ if [[ ${1:-} == --mount || ${1:-} == --build ]]; then
     shift
     run=${1:?RUN_DIR}
     logical_out=${2:?LOGICAL_OUT}
-    product=${3:?PRODUCT}
-    shift 3
-elif [[ ${1:-} == --product ]]; then
-    product=${2:?PRODUCT}
     shift 2
 fi
-[[ $product = aosp_crux || $product = aosp_pe_crux ]]
 cache_mode=new
 seed=
 if [[ $mode = start && ${1:-} = --resume ]]; then
@@ -112,7 +104,7 @@ case $mode in
         for patch in "${patches[@]}"; do
             test -f "$patch"
         done
-        exec sudo -n unshare --mount --propagation private bash "$script" --mount "$run" "$logical_out" "$product" "$build" "$state" "$evidence" "$marker" "${patches[@]}"
+        exec sudo -n unshare --mount --propagation private bash "$script" --mount "$run" "$logical_out" "$build" "$state" "$evidence" "$marker" "${patches[@]}"
         ;;
     mount)
         test "$(id -u)" = 0
@@ -131,7 +123,7 @@ case $mode in
             mount -t overlay overlay \
                 -o "lowerdir=$lower,upperdir=$run/$name-upper,workdir=$run/$name-work" "$target"
         done
-        exec runuser -u "$build_user" -- bash "$script" --build "$run" "$logical_out" "$product" "$build" "$state" "$evidence" "$marker" "${patches[@]}"
+        exec runuser -u "$build_user" -- bash "$script" --build "$run" "$logical_out" "$build" "$state" "$evidence" "$marker" "${patches[@]}"
         ;;
     build)
         test "$(id -un)" = "$build_user"
@@ -154,7 +146,7 @@ path = sys.argv[1]
 text = open(path).read()
 anchor = "# Device identifier\n"
 assert text.count(anchor) == 1, "aosp_crux.mk anchor differs"
-block = ("# Image-baked identity for the local Dev direct-install candidate.\n"
+block = ("# Image-baked identity for the local OTA.\n"
          "ifeq ($(TARGET_BUILD_VARIANT),userdebug)\n"
          "PRODUCT_COPY_FILES += \\\n"
          "    device/xiaomi/crux/crux-delivery-verification.txt:$(TARGET_COPY_OUT_SYSTEM)/etc/crux-delivery-verification.txt\n"
@@ -198,13 +190,8 @@ PY
         source build/envsetup.sh
         lunch "$product-userdebug"
         test "$TARGET_PRODUCT:$TARGET_BUILD_VARIANT" = "$product:userdebug"
-        if [[ $product = aosp_pe_crux ]]; then
-            # target-files plus the OTA package (boot, system, vendor, dtbo, vbmeta).
-            m otapackage -j14
-        else
-            m bootimage recoveryimage systemimage vendorimage simg2img -j14
-        fi
+        m otapackage -j14
         test "$(cat "$OUT_DIR/soong/build_number.txt")" = "$build"
-        python3 "$(dirname "$script")/local-build-state.py" complete-build "$state" "$build" "$product"
+        python3 "$(dirname "$script")/local-build-state.py" complete-build "$state" "$build"
         ;;
 esac

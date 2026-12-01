@@ -4,7 +4,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+import zipfile
+import shutil
+import subprocess
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import assemble_dev
@@ -83,35 +85,9 @@ class AssembleDevTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def test_assembly_requires_valid_contract_before_creating_output(self):
-        output = self.root / "assembly"
-        args = ([], self.root / "deps", output, self.root / "identity.json", "2026111201",
-                {"kernel": "fresh-source"})
-        with self.assertRaisesRegex(ValueError, "Missing source-declarative boot contract"):
-            assemble_dev.assemble(*args, source_contract=self.root / "missing.json")
-        self.assertFalse(output.exists())
-        invalid = self.root / "invalid.json"
-        invalid.write_text("{}\n")
-        with self.assertRaisesRegex(ValueError, "Unsupported source-declarative boot contract"):
-            assemble_dev.assemble(*args, source_contract=invalid)
-        self.assertFalse(output.exists())
-
-        contract = (Path(__file__).resolve().parents[1]
-                    / "references/pe13-boot-contracts/source-declarative-boot-contract.json")
-        with self.assertRaisesRegex(ValueError, "Source selection must be an explicit JSON object"):
-            assemble_dev.assemble(*args[:5], None, source_contract=contract)
-        self.assertFalse(output.exists())
-
-    def test_failed_image_property_report_stops_assembly(self):
-        identity = {"required_final_keys": {"ro.build.fingerprint": "expected-fingerprint"}}
-        report = {"status": "failed", "errors": [{"key": "ro.build.fingerprint",
-                   "expected": "expected-fingerprint", "actual": "wrong-fingerprint"}]}
-        with patch.object(assemble_dev.verify_properties, "verify_images", return_value=report), \
-                patch.object(assemble_dev, "parse_android_boot") as parse_boot:
-            with self.assertRaisesRegex(ValueError, "Image property verification failed: .*wrong-fingerprint"):
-                assemble_dev.gate_images(self.root, identity, self.root / "build_thumbprint.txt",
-                                         "debugfs", "simg2img", "dumpimage", self.root, {})
-        parse_boot.assert_not_called()
+    def test_assembly_rejects_missing_admitted_ota(self):
+        with self.assertRaisesRegex(ValueError, "Missing admitted OTA build input"):
+            assemble_dev.verify_build({'out_root': str(self.root), 'build_number': '2026111201'}, {}, {})
 
     def test_avb_hash_footer_and_property_descriptors(self):
         image = self.root / "recovery.img"
@@ -144,32 +120,33 @@ class AssembleDevTests(unittest.TestCase):
         ramdisk = self.root / "ramdisk.img"
         ramdisk.write_bytes(gzip.compress(cpio_archive(["debug_ramdisk", "dev", "metadata", "mnt",
                                                          "proc", "second_stage_resources", "sys"])))
-        entries = assemble_dev.cpio_entries(ramdisk)
+        entries = assemble_dev.cpio_entries_from_bytes(ramdisk.read_bytes())
         for name in assemble_dev.MOUNT_POINTS:
             self.assertIn(name, entries)
 
-    def test_recovery_gate_extracts_receipted_image_ramdisk_when_raw_output_is_absent(self):
-        product = self.root / "product"
-        product.mkdir()
-        recovery = product / "recovery.img"
-        ramdisk = gzip.compress(cpio_archive(["init", "prop.default", "system/etc/recovery.fstab",
-                                              "TRAILER!!!"]))
+    def test_recovery_ramdisk_is_read_from_v1_image(self):
+        recovery = self.root / "recovery.img"
+        ramdisk = gzip.compress(cpio_archive(["init", "prop.default", "system/etc/recovery.fstab", "TRAILER!!!"]))
         boot_image(recovery, ramdisk)
-        accepted = {str(recovery): assemble_dev.worker.describe(recovery)}
+        header = assemble_dev.parse_android_boot(recovery)
+        extracted = assemble_dev.image_ramdisk(recovery, header)
+        self.assertIn("system/etc/recovery.fstab", assemble_dev.cpio_entries_from_bytes(extracted))
+        self.assertEqual(extracted, ramdisk)
 
-        entries, source = assemble_dev.recovery_ramdisk_cpio_entries(product, accepted)
-
-        self.assertIn("system/etc/recovery.fstab", entries)
-        self.assertEqual(source["path"], str(recovery))
-        self.assertTrue(source["extracted_from_android_image"])
-        self.assertEqual(source["extraction"]["size"], len(ramdisk))
-
-    def test_recovery_gate_rejects_invalid_cpio_extracted_from_receipted_image(self):
-        product = self.root / "product"
-        product.mkdir()
-        recovery = product / "recovery.img"
-        boot_image(recovery, gzip.compress(b"not a newc recovery archive"))
-        accepted = {str(recovery): assemble_dev.worker.describe(recovery)}
-
-        with self.assertRaisesRegex(ValueError, "system/etc/recovery.fstab"):
-            assemble_dev.recovery_ramdisk_cpio_entries(product, accepted)
+    @unittest.skipUnless(shutil.which("brotli"), "brotli is required for the transfer-list check")
+    def test_ota_blocks_must_match_the_inspected_ext4_image(self):
+        raw = self.root / "system.img"
+        raw.write_bytes(b"a" * 4096 + b"b" * 4096)
+        payload = self.root / "ota.zip"
+        for actual, digest_matches in ((b"b" * 4096, True), (b"x" * 4096, False)):
+            with self.subTest(matches=digest_matches), tempfile.TemporaryDirectory(dir=self.root) as scratch:
+                brotli = subprocess.run(["brotli", "-c"], input=actual, capture_output=True, check=True).stdout
+                with zipfile.ZipFile(payload, "w") as archive:
+                    archive.writestr("system.transfer.list", "4\n1\n0\n0\nerase 2,0,1\nnew 2,1,2\n")
+                    archive.writestr("system.new.dat.br", brotli)
+                with zipfile.ZipFile(payload) as archive:
+                    if digest_matches:
+                        assemble_dev.verify_block_data(archive, "system", raw, Path(scratch))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "blocks differ from target-files"):
+                            assemble_dev.verify_block_data(archive, "system", raw, Path(scratch))

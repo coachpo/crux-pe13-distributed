@@ -3,11 +3,13 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
 spec = importlib.util.spec_from_file_location("cloud_index", SCRIPTS / "cloud_index.py")
 cloud_index = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cloud_index)
@@ -38,22 +40,17 @@ class CloudIndexTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def write_graph(self, targets=None):
-        targets = targets or cloud_index.TARGETS
+        targets = cloud_index.TARGETS if targets is None else targets
         combined = self.out_root / "combined-aosp_crux.ninja"
         lines = ["rule action", "  command = touch $out", "build bootimage.bin: action input/boot"]
         if "bootimage" in targets:
             lines.append("build bootimage: phony bootimage.bin")
         lines.append("subninja " + str(self.out_root / "nested.ninja"))
         combined.write_text("\n".join(lines) + "\n")
-        nested = ["build recoveryimage.bin: action input/recovery"]
-        if "recoveryimage" in targets:
-            nested.append("build recoveryimage: phony recoveryimage.bin")
-        nested.append("build systemimage.bin: action input/system")
-        if "systemimage" in targets:
-            nested.append("build systemimage: phony systemimage.bin")
-        nested.append("build vendorimage.bin: action input/vendor")
-        if "vendorimage" in targets:
-            nested.append("build vendorimage: phony vendorimage.bin")
+        nested = ["build target-files.zip: action bootimage.bin",
+                  "build ota.zip: action target-files.zip"]
+        if "otapackage" in targets:
+            nested.append("build otapackage: phony ota.zip")
         (self.out_root / "nested.ninja").write_text("\n".join(nested) + "\n")
         for relative in cloud_index.GRAPH_FILES:
             path = self.out_root / relative
@@ -106,12 +103,12 @@ class CloudIndexTests(unittest.TestCase):
         self.assertEqual(nested, 1)
 
     def test_missing_target_is_rejected_after_indexing(self):
-        self.write_graph(targets={"bootimage", "recoveryimage", "vendorimage"})
+        self.write_graph(targets=())
         self.write_graph_receipt()
         self.assertEqual(self.invoke(), 1)
         receipt = json.loads((self.output / "index-receipt.json").read_text())
         self.assertEqual(receipt["status"], "failed")
-        self.assertIn("systemimage", receipt["error"])
+        self.assertIn("otapackage", receipt["error"])
         self.assertTrue((self.output / "index-result.json").is_file())
 
     def test_corrupt_graph_digest_is_rejected_before_indexing(self):

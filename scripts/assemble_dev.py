@@ -1,39 +1,22 @@
 #!/usr/bin/env python3
-"""Assemble the development PE13 delivery from verified distributed producers.
-
-The development graph has no single shard carrying the four frontend identity
-files. They are owned by separate shards (build_number: w000-s000,
-build_fingerprint: w000-s012, buildinfo: w001-s000) and
-`build_thumbprint.txt` is a frontend scalar with no shard producer, so this
-assembler verifies the identity files that exist, materializes the admitted
-thumbprint, and then applies the strict image-property, FIT packaging and
-delivery gates.
-
-Outputs: delivery/{boot.img,recovery.img,system.img,vendor.img,
-rom-cepheus.itb,recovery-cepheus.itb,SHA256SUMS,delivery-record.json}
-"""
+"""Verify the standard OTA produced by the admitted Android build graph."""
 from __future__ import annotations
 
-import argparse
 import gzip
-import hashlib
+import io
 import json
-import os
-import re
+from pathlib import Path
 import shutil
 import struct
 import subprocess
-import sys
-import time
-from datetime import datetime, timezone
-from pathlib import Path
+import tempfile
+import zipfile
 
-import package_fits
+import image_inventory
+import ota_delivery
 import verify_properties
 import worker
 
-REQUIRED_IMAGES = ("boot.img", "recovery.img", "system.img", "vendor.img")
-DELIVERY_FITS = ("rom-cepheus.itb", "recovery-cepheus.itb")
 MOUNT_POINTS = ("debug_ramdisk", "dev", "metadata", "mnt", "proc", "second_stage_resources", "sys")
 AVB_ALGORITHMS = {0: "NONE", 1: "SHA256_RSA2048", 2: "SHA256_RSA4096", 3: "SHA256_RSA8192"}
 FINGERPRINT_PROPERTY = {"boot": "com.android.build.boot.fingerprint",
@@ -160,58 +143,6 @@ def cpio_entries_from_bytes(ramdisk_data):
     return entries
 
 
-def cpio_entries(ramdisk):
-    return cpio_entries_from_bytes(Path(ramdisk).read_bytes())
-
-
-def recovery_ramdisk_cpio_entries(product, accepted):
-    """Validate Recovery cpio from a fresh raw ramdisk or its fresh boot image."""
-    raw_path = Path(product) / "ramdisk-recovery.img"
-    image_path = Path(product) / "recovery.img"
-    if str(raw_path) in accepted:
-        source_path = raw_path
-        source_spec = accepted[str(raw_path)]
-        ramdisk_data = None
-        extracted = False
-    else:
-        source_path = image_path
-        source_spec = accepted.get(str(image_path))
-        ramdisk_data = None
-        extracted = True
-    if (not isinstance(source_spec, dict) or source_spec.get("type") != "file"
-            or type(source_spec.get("size")) is not int or source_spec["size"] <= 0):
-        raise ValueError("Fresh Recovery ramdisk source is not a receipted regular file: " + str(source_path))
-    worker.verify_spec(source_spec)
-    if extracted:
-        ramdisk_data, extraction = package_fits.extract_android_ramdisk(source_path.read_bytes())
-        source = {"path": str(source_path), "sha256": source_spec["sha256"],
-                  "extracted_from_android_image": True, "extraction": extraction}
-    else:
-        ramdisk_data = source_path.read_bytes()
-        source = {"path": str(source_path), "sha256": source_spec["sha256"],
-                  "extracted_from_android_image": False}
-    entries = cpio_entries_from_bytes(ramdisk_data)
-    if "system/etc/recovery.fstab" not in entries:
-        raise ValueError("Recovery ramdisk is missing system/etc/recovery.fstab")
-    return entries, source
-
-
-def fit_listing(dumpimage, fit):
-    result = subprocess.run([str(dumpimage), "-l", str(fit)], capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ValueError("dumpimage failed for " + str(fit) + ": " + result.stderr.strip())
-    types = sorted({match.strip() for match in re.findall(r"^\s+Type:\s+(.+)$", result.stdout, re.M)})
-    default = re.search(r"Default Configuration:\s+'([^']+)'", result.stdout)
-    return {"types": types, "default_configuration": default.group(1) if default else None,
-            "listing": result.stdout}
-
-
-def write_thumbprint(identity, destination):
-    text = identity["frontend_thumbprint"]
-    destination.write_text(text)
-    return text
-
-
 def validate_identity_files(identity, product, out_root):
     errors = []
     expected_buildinfo = identity["required_buildinfo"]
@@ -237,226 +168,179 @@ def validate_identity_files(identity, product, out_root):
     return {"errors": errors, "buildinfo_members": len(buildinfo)}
 
 
-def gate_images(product, identity, thumbprint_path, debugfs, simg2img, dumpimage, out_root, accepted):
-    gates = {"images": {}, "boot_headers": {}, "avb": {}, "ramdisks": {}, "fits": {}}
-    images = {partition: product / (partition + ".img") for partition in verify_properties.NATIVE_PARTITIONS
-              if (product / (partition + ".img")).is_file()}
-    property_report = verify_properties.verify_images(
-        identity, product / "obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop",
-        thumbprint_path, images, debugfs, simg2img)
-    if property_report["status"] != "success":
-        raise ValueError("Image property verification failed: " + json.dumps(property_report["errors"]))
-    gates["property_verification"] = property_report
-    expected_fingerprint = identity["required_final_keys"]["ro.build.fingerprint"]
-    for role, name in (("boot", "boot.img"), ("recovery", "recovery.img")):
-        header = parse_android_boot(product / name)
-        avb = parse_avb(product / name)
-        failures = []
-        if header["header_version"] != 1 or header["header_size"] != 1648:
-            failures.append("expected Android v1 header (version=1 size=1648)")
-        if header["page_size"] != 4096 or not header["ramdisk_gzip"]:
-            failures.append("page size or ramdisk gzip placement differs")
-        if header["expected_image_size"] != avb["original_image_size"]:
-            failures.append("v1 header size %d != AVB original size %d"
-                            % (header["expected_image_size"], avb["original_image_size"]))
-        if avb["vbmeta_offset"] != avb["original_image_size"]:
-            failures.append("vbmeta does not start at the original image end")
-        if not avb["hash_descriptors"]:
-            failures.append("missing AVB hash descriptor")
-        else:
-            descriptor = avb["hash_descriptors"][0]
-            if descriptor["partition_name"] != role:
-                failures.append("hash descriptor partition %r != %r" % (descriptor["partition_name"], role))
-            if descriptor["image_size"] != avb["original_image_size"]:
-                failures.append("hash descriptor image size differs from the footer")
-            if descriptor["hash_algorithm"] != "sha256":
-                failures.append("hash algorithm %r != sha256" % descriptor["hash_algorithm"])
-        if avb["properties"].get(FINGERPRINT_PROPERTY[role]) != expected_fingerprint:
-            failures.append("AVB %s fingerprint property differs" % role)
-        gates["boot_headers"][role] = header
-        gates["avb"][role] = avb
-        gates["images"][role] = {"failures": failures}
-        if failures:
-            raise ValueError("AVB/v1 gate failed for " + role + ": " + "; ".join(failures))
-    ramdisk_entries = cpio_entries(product / "ramdisk.img")
-    missing = [name for name in MOUNT_POINTS if name not in ramdisk_entries]
-    if missing:
-        raise ValueError("boot ramdisk is missing mount points: " + ", ".join(missing))
-    recovery_entries, recovery_source = recovery_ramdisk_cpio_entries(product, accepted)
-    gates["ramdisks"] = {"boot_entries": len(ramdisk_entries), "boot_mount_points": list(MOUNT_POINTS),
-                         "recovery_entries": len(recovery_entries),
-                         "recovery_fstab": "system/etc/recovery.fstab",
-                         "recovery_source": recovery_source}
-    return gates
+def image_ramdisk(path, header):
+    with path.open('rb') as image:
+        image.seek(header['ramdisk_offset'])
+        return image.read(header['ramdisk_size'])
 
 
-def assemble(producers, dependency_root, output_dir, identity_path, build_number,
-             source_selection, *, source_contract, mkimage="mkimage", fdtoverlay="fdtoverlay",
-             debugfs="debugfs", simg2img="simg2img", dumpimage="dumpimage"):
-    started = time.monotonic()
-    source_contract = Path(source_contract).resolve()
-    if not source_contract.is_file():
-        raise ValueError("Missing source-declarative boot contract: " + str(source_contract))
-    package_fits.load_recipe().load_source_contract(source_contract)
-    if not isinstance(source_selection, dict):
-        raise ValueError("Source selection must be an explicit JSON object")
-    output_dir = Path(output_dir).resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    identity = json.loads(Path(identity_path).read_text())
-    verify_properties.validate_expected(identity)
-    receipt = {"schema_version": 1, "status": "failed", "build_number": build_number,
-               "product": "aosp_crux-userdebug", "started_at": datetime.now(timezone.utc).isoformat()}
-    delivery = output_dir / "delivery"
-    if delivery.exists():
-        shutil.rmtree(delivery)
-    delivery.mkdir()
-    try:
-        directories = [Path(dependency_root) / str(index) for index in range(len(producers))]
-        native_receipts = []
-        bindings = []
-        for index, producer in enumerate(producers):
-            native = worker.read_json(directories[index] / "receipt.json")
-            if native.get("status") != "success":
-                raise ValueError("producer did not succeed: " + producer["id"])
-            if native.get("id") != producer["id"]:
-                raise ValueError("producer receipt id differs: " + producer["id"])
-            if str(native.get("run_id")) != str(producer["run_id"]):
-                raise ValueError("producer run differs: " + producer["id"])
-            if native.get("worker_commit") != producer["expected_worker_commit"]:
-                raise ValueError("producer worker commit differs: " + producer["id"])
-            if native.get("manifest_sha256") != producer["expected_manifest_sha256"]:
-                raise ValueError("producer manifest differs: " + producer["id"])
-            native_receipts.append(native)
-            bindings.append({"id": producer["id"], "run_id": producer["run_id"],
-                             "artifact": producer["artifact"],
-                             "expected_worker_commit": producer["expected_worker_commit"],
-                             "expected_manifest_sha256": producer["expected_manifest_sha256"]})
-        source_roots = {receipt.get("source_root") for receipt in native_receipts}
-        out_roots = {receipt.get("out_root") for receipt in native_receipts}
-        if len(source_roots) != 1 or len(out_roots) != 1:
-            raise ValueError("producers must share one source_root and out_root")
-        source_root = Path(next(iter(source_roots)))
-        out_root = Path(next(iter(out_roots)))
-        product = out_root / "target/product/crux"
-        accepted, _ = worker.merge_dependencies(directories, bindings, source_root, out_root)
-        for name in REQUIRED_IMAGES:
-            spec = accepted.get(str(product / name))
-            if spec is None or spec["type"] != "file" or spec["size"] <= 0:
-                raise ValueError("required image absent: " + name)
-            worker.verify_spec(spec)
-        identity_report = validate_identity_files(identity, product, out_root)
-        if identity_report["errors"]:
-            raise ValueError("frontend identity files differ: " + json.dumps(identity_report["errors"])[:400])
-        thumbprint_path = output_dir / "build_thumbprint.txt"
-        write_thumbprint(identity, thumbprint_path)
-        gates = gate_images(product, identity, thumbprint_path, debugfs, simg2img, dumpimage, out_root, accepted)
-        fit_stage = output_dir / "fit-stage"
-        if fit_stage.exists():
-            shutil.rmtree(fit_stage)
-        packaged = package_fits.prepare(
-            accepted, native_receipts, fit_stage, source_selection=source_selection,
-            source_contract=source_contract, product_dir=product,
-            kernel_dir=product / "obj/KERNEL_OBJ", build_fits=True,
-            mkimage=mkimage, fdtoverlay=fdtoverlay)
-        if packaged["status"] != "success" or not packaged["fits_generated"]:
-            raise ValueError("FIT packaging failed: " + packaged.get("error", "unknown"))
-        fits_dir = fit_stage / "fits"
-        fit_reports = {}
-        for name in DELIVERY_FITS:
-            fit = fits_dir / name
-            report = fit_listing(dumpimage, fit)
-            for expected in ("Kernel Image", "RAMDisk Image", "Flat Device Tree"):
-                if expected not in report["types"]:
-                    raise ValueError(name + " lacks " + expected)
-            report.update({"file_size": fit.stat().st_size, "sha256": worker.digest(fit)})
-            fit_reports[name] = report
-        validation = worker.read_json(fits_dir / "fit-validation.json")
-        for mode, name in (("rom", "rom-cepheus.itb"), ("recovery", "recovery-cepheus.itb")):
-            if validation["fits"][mode]["file_size"] != fit_reports[name]["file_size"]:
-                raise ValueError("FIT size differs from the recipe validation: " + name)
-        for name in REQUIRED_IMAGES:
-            shutil.copy2(product / name, delivery / name)
-        for name in DELIVERY_FITS:
-            shutil.copy2(fits_dir / name, delivery / name)
-        # GitHub Release assets are limited to 2 GiB; system.img is larger, so it
-        # ships zstd-compressed and the record keeps both identities.
-        system_image = delivery / "system.img"
-        system_uncompressed = {"size": system_image.stat().st_size,
-                               "sha256": worker.digest(system_image)}
-        subprocess.run(["zstd", "-19", "-T0", "-q", "-f", str(system_image),
-                        "-o", str(delivery / "system.img.zst")], check=True)
-        system_image.unlink()
-        system_compressed = delivery / "system.img.zst"
-        record = {
-            "schema_version": 1, "status": "success", "build_number": build_number,
-            "product": "aosp_crux-userdebug",
-            "finished_at": datetime.now(timezone.utc).isoformat(),
-            "elapsed_seconds": round(time.monotonic() - started, 1),
-            "identity": {"source": str(identity_path), "sha256": worker.digest(identity_path),
-                         "frontend_thumbprint": identity["frontend_thumbprint"]},
-            "producers": producers,
-            "source_selection": source_selection,
-            "delivery": {path.name: {"size": path.stat().st_size, "sha256": worker.digest(path)}
-                         for path in sorted(delivery.iterdir()) if path.is_file() and path.name != "SHA256SUMS"},
-            "gates": gates,
-            "fits": fit_reports,
-            "system_image": {"compressed_as": "system.img.zst",
-                             "compressed": {"size": system_compressed.stat().st_size,
-                                            "sha256": worker.digest(system_compressed)},
-                             "uncompressed": system_uncompressed,
-                             "note": "GitHub Release assets are limited to 2 GiB; decompress with zstd -d."},
-            "fit_validation": validation,
-            "fit_receipt": worker.read_json(fit_stage / "fit-packaging-receipt.json"),
-            "boot_chain": {"loader": "U-Boot", "chain": ["ABL", "U-Boot", "PE ROM / PE Recovery FIT"]},
-            "limitations": ["Host assembly only; no device launch or runtime acceptance.",
-                            "The physical Recovery loader is a separate U-Boot v1 container, not generated here."],
-        }
-        (delivery / "delivery-record.json").write_text(json.dumps(record, indent=2) + "\n")
-        (output_dir / "delivery-record.json").write_text(json.dumps(record, indent=2) + "\n")
-        sums = []
-        for path in sorted(delivery.iterdir()):
-            if path.is_file() and path.name != "SHA256SUMS":
-                sums.append(worker.digest(path) + "  " + path.name)
-        (delivery / "SHA256SUMS").write_text("\n".join(sums) + "\n")
-        receipt.update(status="success", delivery=str(delivery),
-                       assets={key: value["sha256"] for key, value in record["delivery"].items()})
-        print(json.dumps({"status": "success", "delivery": str(delivery),
-                          "assets": len(record["delivery"]),
-                          "rom_fit": record["fits"]["rom-cepheus.itb"]["sha256"][:16],
-                          "recovery_fit": record["fits"]["recovery-cepheus.itb"]["sha256"][:16]}, indent=2))
-    except Exception as error:
-        receipt["error"] = str(error)
-        print("ERROR: " + str(error))
-    finally:
-        receipt["finished_at"] = datetime.now(timezone.utc).isoformat()
-        receipt["elapsed_seconds"] = round(time.monotonic() - started, 1)
-        (output_dir / "assembly-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+def gate_boot_images(images, expected_fingerprint, forbidden):
+    results = {}
+    for role in ('boot', 'recovery'):
+        path = images[role + '.img']
+        header = parse_android_boot(path)
+        avb = parse_avb(path)
+        descriptor = avb['hash_descriptors']
+        if (header['header_version'] != 1 or header['header_size'] != 1648
+                or header['page_size'] != 4096 or not header['ramdisk_gzip']
+                or header['expected_image_size'] != avb['original_image_size']
+                or avb['vbmeta_offset'] != avb['original_image_size']
+                or len(descriptor) != 1 or descriptor[0]['partition_name'] != role
+                or descriptor[0]['image_size'] != avb['original_image_size']
+                or descriptor[0]['hash_algorithm'] != 'sha256'
+                or avb['properties'].get(FINGERPRINT_PROPERTY[role]) != expected_fingerprint):
+            raise ValueError(f'AVB/v1 gate failed for {role}')
+        with path.open('rb') as image:
+            boot_header = image.read(1648)
+        if b'crux_uboot' in boot_header[64:576] + boot_header[608:1632]:
+            raise ValueError(f'{role} carries the retired boot profile')
+        encoded = image_ramdisk(path, header)
+        entries = set(cpio_entries_from_bytes(encoded))
+        required = set(MOUNT_POINTS) if role == 'boot' else {'system/etc/recovery.fstab'}
+        if not required <= entries:
+            raise ValueError(f'{role} ramdisk is missing: {sorted(required - entries)}')
+        if any(Path(name).name in {'adbd_crux', 'fstab.crux_uboot'} for name in entries):
+            raise ValueError(f'{role} ramdisk carries the retired boot or ADB profile')
+        with gzip.open(io.BytesIO(encoded)) as ramdisk:
+            ota_delivery.scan_stream(ramdisk, forbidden, role + ' ramdisk')
+        results[role] = {'header': header, 'avb': avb, 'ramdisk_entries': len(entries)}
+    dtbo = parse_avb(images['dtbo.img'])
+    if dtbo['properties'].get('com.android.build.dtbo.fingerprint') != expected_fingerprint:
+        raise ValueError('DTBO AVB fingerprint differs from the OTA build')
+    with images['vbmeta.img'].open('rb') as image:
+        vbmeta = image.read(124)
+    if vbmeta[:4] != b'AVB0' or u32be(vbmeta, 120) != 3:
+        raise ValueError('Expected vbmeta with verification and hashtree disabled')
+    return results
+
+
+def verify_block_data(ota, partition, raw, directory):
+    """Match the actual written blocks to the property/inventory-checked target image."""
+    transfer = ota.read(partition + '.transfer.list').decode().splitlines()
+    if len(transfer) < 5 or transfer[0] != '4' or transfer[2:4] != ['0', '0']:
+        raise ValueError(f'Unexpected full OTA transfer-list header for {partition}')
+    compressed = ota_delivery.extract_member(ota, partition + '.new.dat.br', directory)
+    image_size = raw.stat().st_size
+    blocks_written = 0
+    with raw.open('rb') as image, subprocess.Popen(
+            ['brotli', '-d', '-c', str(compressed)], stdout=subprocess.PIPE) as decoder:
+        try:
+            for command in transfer[4:]:
+                op, ranges = command.split()
+                count, *endpoints = map(int, ranges.split(','))
+                if (op not in {'new', 'zero', 'erase'} or count != len(endpoints) or count % 2
+                        or not endpoints or endpoints != sorted(endpoints)):
+                    raise ValueError(f'Unexpected full OTA transfer-list command for {partition}')
+                for start, end in zip(endpoints[::2], endpoints[1::2]):
+                    if not 0 <= start < end <= image_size // 4096:
+                        raise ValueError(f'Out-of-range OTA transfer for {partition}')
+                    if op == 'erase':
+                        continue
+                    blocks_written += end - start
+                    if op == 'new':
+                        image.seek(start * 4096)
+                        remaining = (end - start) * 4096
+                        while remaining:
+                            size = min(remaining, 4 << 20)
+                            if decoder.stdout.read(size) != image.read(size):
+                                raise ValueError(f'OTA blocks differ from target-files for {partition}')
+                            remaining -= size
+            if (decoder.stdout.read(1) or decoder.wait()
+                    or blocks_written != int(transfer[1])):
+                raise ValueError(f'Invalid full OTA block data size for {partition}')
+        finally:
+            if decoder.poll() is None:
+                decoder.kill()
+    compressed.unlink()
+
+
+def verify_build(context, accepted, identity, forbidden=(), *, debugfs='debugfs', simg2img='simg2img'):
+    out = Path(context['out_root'])
+    build = context['build_number']
+    product = out / 'target/product/crux'
+    ota_path = product / ota_delivery.ota_name(build)
+    target_files = ota_delivery.target_files_path(product, build)
+    for path in (ota_path, target_files):
+        spec = accepted.get(str(path))
+        if not spec or spec['type'] != 'file' or spec['size'] <= 0:
+            raise ValueError(f'Missing admitted OTA build input: {path.name}')
+        worker.verify_spec(spec)
+    identity_files = validate_identity_files(identity, product, out)
+    if identity_files['errors']:
+        raise ValueError('Frontend identity files differ: ' + json.dumps(identity_files['errors']))
+    fingerprint = identity['required_final_keys']['ro.build.fingerprint']
+    ota_report = ota_delivery.verify_ota(ota_path, build, fingerprint)
+    with tempfile.TemporaryDirectory(prefix='crux-ota-images-') as temporary:
+        directory = Path(temporary)
+        thumbprint = directory / 'build_thumbprint.txt'
+        thumbprint.write_text(identity['frontend_thumbprint'])
+        with zipfile.ZipFile(ota_path) as ota, zipfile.ZipFile(target_files) as target:
+            for name in ota.namelist():
+                if not name.endswith(('.img', '.new.dat.br')):
+                    with ota.open(name) as member:
+                        ota_delivery.scan_stream(member, forbidden, name)
+            boot_images = {}
+            for name in ota_delivery.BOOT_MEMBERS:
+                path = boot_images[name] = ota_delivery.extract_member(ota, name, directory)
+                with path.open('rb') as source, target.open('IMAGES/' + name) as targ:
+                    while data := source.read(4 << 20):
+                        if data != targ.read(len(data)):
+                            raise ValueError(f'{name} differs from target-files')
+                    if targ.read(1):
+                        raise ValueError(f'{name} differs from target-files')
+                    source.seek(0)
+                    ota_delivery.scan_stream(source, forbidden, name)
+            boot_gate = gate_boot_images(boot_images, fingerprint, forbidden)
+
+            images = {}
+            for partition in ota_delivery.BLOCK_PARTITIONS:
+                sparse = ota_delivery.extract_member(target, 'IMAGES/' + partition + '.img', directory)
+                with sparse.open('rb') as image:
+                    needs_conversion = image.read(4) == b'\x3a\xff\x26\xed'
+                if needs_conversion:
+                    raw = directory / (partition + '.raw.img')
+                    subprocess.run([simg2img, str(sparse), str(raw)], check=True)
+                    sparse.unlink()
+                else:
+                    raw = sparse
+                images[partition] = raw
+                verify_block_data(ota, partition, raw, directory)
+                with raw.open('rb') as image:
+                    ota_delivery.scan_stream(image, forbidden, partition + ' image')
+            props = verify_properties.verify_images(
+                identity, product / 'obj/PACKAGING/system_build_prop_intermediates/buildinfo.prop',
+                thumbprint, images, debugfs, simg2img)
+            if props['status'] != 'success':
+                raise ValueError('Image property verification failed: ' + json.dumps(props['errors']))
+            if any(entry['key'] in {'ro.vendor.crux.early_adb', 'ro.adb.secure.recovery'}
+                   for member in props['property_members'] for entry in member['assignments']):
+                raise ValueError('Retired development ADB property in the OTA')
+            inventory = image_inventory.check(context['image_inventory'], images, debugfs)
+            if any(row['missing'] for row in inventory.values()):
+                raise ValueError('Installed files missing from the image: ' + json.dumps(inventory))
+    return {'ota': ota_report, 'boot_images': boot_gate, 'properties': props, 'image_inventory': inventory,
+            'forbidden_text_checked': len(forbidden)}
+
+
+def assemble(producers, dependency_root, output, context, identity, source_selection, forbidden):
+    directories = [Path(dependency_root) / str(index) for index in range(len(producers))]
+    build = context['build_number']
+    out = Path(context['out_root'])
+    accepted, _ = worker.merge_dependencies(directories, producers, Path(context['source_root']), out)
+    gates = verify_build(context, accepted, identity, forbidden)
+    name = ota_delivery.ota_name(build)
+    path = out / 'target/product/crux' / name
+    asset = {'size': path.stat().st_size, 'sha256': worker.digest(path)}
+    target = ota_delivery.target_files_path(path.parent, build)
+    target_asset = {'size': target.stat().st_size, 'sha256': accepted[str(target)]['sha256']}
+    delivery = Path(output) / 'delivery'
+    delivery.mkdir(parents=True)
+    shutil.copyfile(path, delivery / name)
+    checksum = f"{asset['sha256']}  {name}\n"
+    (delivery / (name + '.sha256')).write_text(checksum)
+    receipt = {'schema_version': 1, 'status': 'success', 'build_number': build,
+               'product': 'aosp_crux-userdebug', 'source_selection': source_selection,
+               'producers': producers, 'ota': {'name': name, **asset},
+               'target_files': {'name': target.name, **target_asset}, 'gates': gates}
+    (Path(output) / 'assembly-receipt.json').write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
     return receipt
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--producer-runs", required=True)
-    parser.add_argument("--dependency-root", required=True)
-    parser.add_argument("--output-dir", required=True)
-    parser.add_argument("--identity", required=True)
-    parser.add_argument("--build-number", required=True)
-    parser.add_argument("--source-selection", required=True)
-    parser.add_argument("--source-contract", required=True)
-    parser.add_argument("--mkimage", default="mkimage")
-    parser.add_argument("--fdtoverlay", default="fdtoverlay")
-    parser.add_argument("--debugfs", default="debugfs")
-    parser.add_argument("--simg2img", default="simg2img")
-    parser.add_argument("--dumpimage", default="dumpimage")
-    args = parser.parse_args()
-    producers = worker.read_json(args.producer_runs)
-    source_selection = worker.read_json(args.source_selection)
-    receipt = assemble(producers, args.dependency_root, args.output_dir, args.identity,
-                       args.build_number, source_selection, source_contract=args.source_contract,
-                       mkimage=args.mkimage, fdtoverlay=args.fdtoverlay,
-                       debugfs=args.debugfs, simg2img=args.simg2img, dumpimage=args.dumpimage)
-    return 0 if receipt["status"] == "success" else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
