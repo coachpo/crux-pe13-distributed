@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Derive the reclaimed LUN0 GPT from a LUN0 readback.
+"""Derive the reclaimed LUN0 GPT from a LUN0 readback, or restore the official one.
 
     lun0-gpt.py --head sda-head-8x4k.bin --tail sda-tail-6x4k.bin --out DIR
+    lun0-gpt.py --head LIVE-HEAD --tail LIVE-TAIL --restore-official OFFICIAL-HEAD OFFICIAL-TAIL --out DIR
 
 The inputs are the read-only captures of LUN0 LBA 0-7 and of its last six blocks, with
 identical primary and backup tables. Two sources are accepted:
@@ -17,6 +18,11 @@ already has keep their type, unique GUID and attributes; PE entries created from
 official table get a GUID derived from their name, since nothing addresses them by
 GUID. Every remaining node number is unchanged. DIR receives the new head and tail
 images of the same shape, the blocks to write and a layout record. No device access.
+
+--restore-official takes the captures of the official table that the live reclaimed
+table was derived from (for example the readback taken before the reclaim). The live
+captures must equal what this tool derives from them byte for byte; DIR then holds
+those official captures, so writing it returns LUN0 to exactly that table.
 """
 
 import argparse
@@ -169,20 +175,40 @@ def derive(primary, backup, entries):
     return kind, new, array, pack_header(primary, crc), pack_header(backup, crc)
 
 
+def assemble(head, tail, primary, backup, array, primary_block, backup_block):
+    """The captures with the new headers and entry arrays in place."""
+    entry_offset = (backup["entry_lba"] - primary["last_usable"]) * BLOCK
+    new_head = head[:BLOCK] + primary_block + array + head[4 * BLOCK:]
+    new_tail = (tail[:entry_offset] + array + tail[entry_offset + len(array):5 * BLOCK]
+                + backup_block)
+    return new_head, new_tail
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--head", type=Path, required=True)
     parser.add_argument("--tail", type=Path, required=True)
+    parser.add_argument("--restore-official", nargs=2, type=Path, metavar=("HEAD", "TAIL"),
+                        help="official-table captures the live reclaimed table was derived from")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     head, tail = args.head.read_bytes(), args.tail.read_bytes()
     primary, backup, entries = read_tables(head, tail)
-    kind, new, array, primary_block, backup_block = derive(primary, backup, entries)
+    if args.restore_official:
+        official_head, official_tail = (path.read_bytes() for path in args.restore_official)
+        official = read_tables(official_head, official_tail)
+        derived, _, array, primary_block, backup_block = derive(*official)
+        require(derived == "official", "the restore captures are not the official MIUI table")
+        require(assemble(official_head, official_tail, official[0], official[1], array, primary_block,
+                         backup_block) == (head, tail),
+                "the live table is not the one derived from these official captures")
+        kind, target, new = "reclaimed", "official", official[2]
+        new_head, new_tail = official_head, official_tail
+    else:
+        kind, new, array, primary_block, backup_block = derive(primary, backup, entries)
+        target = "reclaimed"
+        new_head, new_tail = assemble(head, tail, primary, backup, array, primary_block, backup_block)
     tail_base = primary["last_usable"]
-    entry_offset = (backup["entry_lba"] - tail_base) * BLOCK
-    new_head = head[:BLOCK] + primary_block + array + head[4 * BLOCK:]
-    new_tail = (tail[:entry_offset] + array + tail[entry_offset + len(array):5 * BLOCK]
-                + backup_block)
     # The derived images must parse back to exactly the derived layout.
     re_primary, _, re_entries = read_tables(new_head, new_tail)
     require(re_entries == new and re_primary["disk_guid"] == primary["disk_guid"],
@@ -199,6 +225,7 @@ def main():
     record = {
         "source": {"kind": kind, "head_sha256": hashlib.sha256(head).hexdigest(),
                    "tail_sha256": hashlib.sha256(tail).hexdigest()},
+        "target": target,
         "head_sha256": hashlib.sha256(new_head).hexdigest(),
         "tail_sha256": hashlib.sha256(new_tail).hexdigest(),
         "tail_first_lba": f"{tail_base:#x}",
@@ -210,6 +237,7 @@ def main():
     }
     (args.out / "layout.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"source: {kind}")
+    print(f"target: {target}")
     for w in writes:
         print(f"write LBA {w['lba']} sha256 {w['sha256']}")
     for e in record["layout"]:

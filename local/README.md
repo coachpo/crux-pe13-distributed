@@ -159,6 +159,12 @@ TWRP v7 FIT byte for byte with `SOURCE_DATE_EPOCH=1795607012`, its timestamp.
      state; the full build runs about 2.5 h and neverallow checks run late.
    - Without a managed cache yet, omit `--resume`; the first build creates the
      cache that later builds resume.
+   - `--product aosp_pe_crux` (before the cache option) builds the stock-ABL
+     product instead: `lunch aosp_pe_crux-userdebug` and `m otapackage`, which
+     leaves its target-files and the testkey-signed OTA package under the cache's
+     `android-out/target/product/crux/`. Keep it in its own managed cache;
+     `--seed-from` an `aosp_crux` cache reuses the compiled objects. Steps 3 and 4
+     package only `aosp_crux`.
 
 3. Package on the Mac. `prepare-pe13-local-payload.sh <BUILD> <state> out/<evidence>`
    collects the four images, raw system/vendor, FIT inputs and kernel symbols,
@@ -236,6 +242,15 @@ Entry numbers of the remaining partitions do not change. It writes head/tail
 images of the capture's shape and `layout.json` with the source kind, the changed
 blocks and their digests; no device access. From the official table the changed
 blocks are `0x1`–`0x3` and the backup's entry array and header.
+
+`lun0-gpt.py --head H --tail T --restore-official OH OT --out D` goes back: `H`/`T`
+are the live captures of the reclaimed table and `OH`/`OT` the captures of the
+official table it was derived from (for the maintainer's phone, the readback in
+`~/Crux-Inputs/device/gpt-lun0-reclaim-2026-11-25/official-before/`). The live table
+must equal what the tool derives from `OH`/`OT` byte for byte; `D` then holds those
+official captures with the same `layout.json` (source `reclaimed`, target
+`official`), so `write-lun0-gpt.py` writes the same six blocks back. Do it while
+`recovery` still holds the Recovery container: the writer needs its fastboot.
 
 `write-lun0-gpt.py --head H --tail T --gpt D --work W [--run]` writes that table
 through the Recovery container U-Boot's fastboot (menu *Enable fastboot mode*),

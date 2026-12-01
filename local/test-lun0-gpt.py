@@ -55,20 +55,33 @@ def captures(entries):
     return head, tail
 
 
-def run(head, tail):
+def derive_files(head, tail, restore=None):
+    """Run the tool; return its result, the new head and tail images and the layout record."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         (tmp / "head.bin").write_bytes(head)
         (tmp / "tail.bin").write_bytes(tail)
+        extra = []
+        if restore:
+            (tmp / "official-head.bin").write_bytes(restore[0])
+            (tmp / "official-tail.bin").write_bytes(restore[1])
+            extra = ["--restore-official", str(tmp / "official-head.bin"), str(tmp / "official-tail.bin")]
         result = subprocess.run([sys.executable, "-B", str(TOOL), "--head", str(tmp / "head.bin"),
-                                 "--tail", str(tmp / "tail.bin"), "--out", str(tmp / "out")],
+                                 "--tail", str(tmp / "tail.bin"), *extra, "--out", str(tmp / "out")],
                                 capture_output=True, text=True)
         if result.returncode:
-            return result, None, None
+            return result, None, None, None
         out = tmp / "out"
-        new_head, new_tail = (out / "sda-head-8x4k.bin").read_bytes(), (out / "sda-tail-6x4k.bin").read_bytes()
-        _, _, parsed = gpt.read_tables(new_head, new_tail)
-        return result, parsed, json.loads((out / "layout.json").read_text())
+        return (result, (out / "sda-head-8x4k.bin").read_bytes(), (out / "sda-tail-6x4k.bin").read_bytes(),
+                json.loads((out / "layout.json").read_text()))
+
+
+def run(head, tail):
+    result, new_head, new_tail, record = derive_files(head, tail)
+    if result.returncode:
+        return result, None, None
+    _, _, parsed = gpt.read_tables(new_head, new_tail)
+    return result, parsed, record
 
 
 def extents(entries):
@@ -120,6 +133,26 @@ class Lun0GptTests(unittest.TestCase):
         short = official_entries()
         short[33] = entry("userdata", gpt.OFFICIAL_USERDATA, 0x1000)
         self.assertNotEqual(run(*captures(short))[0].returncode, 0)
+
+    def test_restore_returns_exactly_the_official_captures(self):
+        official = captures(official_entries())
+        _, head, tail, _ = derive_files(*official)
+        result, new_head, new_tail, record = derive_files(head, tail, restore=official)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((new_head, new_tail), official)
+        self.assertEqual((record["source"]["kind"], record["target"]), ("reclaimed", "official"))
+        self.assertEqual({w["lba"] for w in record["writes"]},
+                         {"0x1", "0x2", "0x3", f"{LAST_USABLE + 1:#x}", f"{LAST_USABLE + 2:#x}", f"{DISK - 1:#x}"})
+        self.assertEqual([e["name"] for e in record["layout"]], ["cust", "vendor", "system", "userdata"])
+
+    def test_restore_refuses_captures_the_live_table_was_not_derived_from(self):
+        official = captures(official_entries())
+        _, head, tail, _ = derive_files(*official)
+        result, *_ = derive_files(head, tail, restore=captures(official_entries()))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not the one derived from these official captures", result.stderr)
+        result, *_ = derive_files(head, tail, restore=(head, tail))
+        self.assertNotEqual(result.returncode, 0)
 
     def test_corrupt_capture_is_rejected(self):
         head, tail = captures(official_entries())

@@ -64,6 +64,19 @@ class WritePlan(unittest.TestCase):
         self.assertEqual((self.tmp / "work/write-0x1-3.bin").read_bytes(), self.new_head[B:4 * B])
         self.assertEqual(Path(staged[2]).read_bytes(), self.new_tail[5 * B:6 * B])
 
+    def test_restore_plan_writes_the_same_blocks_back(self):
+        (self.tmp / "live-head.bin").write_bytes(self.new_head)
+        (self.tmp / "live-tail.bin").write_bytes(self.new_tail)
+        subprocess.run([sys.executable, "-B", str(HERE / "lun0-gpt.py"), "--head", str(self.tmp / "live-head.bin"),
+                        "--tail", str(self.tmp / "live-tail.bin"), "--restore-official",
+                        str(self.tmp / "head.bin"), str(self.tmp / "tail.bin"), "--out", str(self.tmp / "restore")],
+                       check=True, capture_output=True)
+        layout = json.loads((self.tmp / "restore/layout.json").read_text())
+        self.plan(src_head=self.new_head, src_tail=self.new_tail, layout=layout,
+                  new_head=self.head, new_tail=self.tail, work=self.tmp / "work-restore")
+        self.assertEqual(write.runs(layout["writes"]), write.runs(self.layout["writes"]))
+        self.assertEqual((self.tmp / "work-restore/write-0x1-3.bin").read_bytes(), self.head[B:4 * B])
+
     def test_refuses_mismatched_inputs(self):
         other_head, other_tail = fixtures.captures(fixtures.official_entries())
         with self.assertRaises(SystemExit):
