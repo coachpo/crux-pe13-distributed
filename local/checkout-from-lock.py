@@ -16,11 +16,16 @@ linked into the tree, as the B build expects. Nested projects are fetched after 
 project that contains them.
 
 The two private snapshot projects (vendor/gms, external/faceunlock) are not fetched
-from their URLs: pass a Git bundle or repository holding the locked commit with
---snapshot (for example from the PixelExperience GitLab bundles on Archive.org).
-Their commit and tree must equal the lock.
+from their URLs; pass each with --snapshot, as either
+- the `git archive` tar.gz asset of the snapshot Release the lock names: its size,
+  SHA-256 and recorded commit must equal the lock. It holds the files, not the
+  commit, so the checkout gets one local commit whose tree must equal the locked
+  tree; or
+- a Git bundle or repository holding the locked commit (for example from the
+  PixelExperience GitLab bundles on Archive.org): commit and tree must equal the lock.
 
-It can run again: a project already at its revision with no tracked change is kept.
+It can run again: a project already at its revision, or a snapshot project at its
+locked tree, with no tracked change is kept.
 It leaves a project with tracked changes, or a path that is a regular file or a
 link, untouched; in an existing non-Git directory Git refuses to overwrite files it
 does not track. Prints a JSON report and exits 1 if anything is missing or differs; then run
@@ -35,19 +40,31 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
+import tarfile
+import zlib
 
 MANIFEST = Path(__file__).resolve().parents[1] / "config/cloud-source-manifest.json"
+sys.path.insert(0, str(MANIFEST.parents[1] / "scripts"))
+import cloud_release_snapshot  # noqa: E402
+import cloud_source  # noqa: E402
+
 KERNEL_PATH = "kernel/xiaomi/crux-pe-cepheus"
-SNAPSHOT = "github-release-snapshot"
+SNAPSHOT = cloud_release_snapshot.ARCHIVE_TYPE
 ATTEMPTS = 3
+# A snapshot archive carries no commit; its local commit is fixed so a rerun reproduces it.
+SNAPSHOT_COMMIT_ENV = {"GIT_AUTHOR_NAME": "crux snapshot", "GIT_AUTHOR_EMAIL": "snapshot@crux.invalid",
+                       "GIT_AUTHOR_DATE": "1970-01-01T00:00:00Z", "GIT_COMMITTER_NAME": "crux snapshot",
+                       "GIT_COMMITTER_EMAIL": "snapshot@crux.invalid",
+                       "GIT_COMMITTER_DATE": "1970-01-01T00:00:00Z"}
 
 
 class CheckoutError(Exception):
     pass
 
 
-def git(directory, *argv, check=True):
-    done = subprocess.run(["git", "-C", str(directory), *argv], capture_output=True, text=True)
+def git(directory, *argv, check=True, env=None):
+    done = subprocess.run(["git", "-C", str(directory), *argv], capture_output=True, text=True,
+                          env=None if env is None else {**os.environ, **env})
     if check and done.returncode:
         raise CheckoutError(f"git {argv[0]} failed in {directory}: {done.stderr.strip()[-400:]}")
     return done.stdout.strip() if done.returncode == 0 else None
@@ -83,6 +100,33 @@ def fetch(destination, source, revision, shallow):
     raise CheckoutError(f"fetch of {revision} from {source} failed: {error}")
 
 
+def extract_snapshot(project, destination, archive):
+    """Check a snapshot Release asset as the Actions fetcher does, extract it and commit its tree."""
+    if any(entry.name != ".git" for entry in destination.iterdir()):
+        raise CheckoutError("not empty; remove it to extract the snapshot archive")
+    try:
+        lock = cloud_release_snapshot.validate(project)
+        cloud_release_snapshot.verify_archive(archive, lock)
+        cloud_source._extract_release_tar(archive, project, destination)
+    except (cloud_release_snapshot.SnapshotError, cloud_source.SourceError) as error:
+        raise CheckoutError(str(error)) from None
+    except (OSError, EOFError, tarfile.TarError, zlib.error) as error:
+        raise CheckoutError(f"invalid snapshot archive ({type(error).__name__})") from None
+    git(destination, "add", "--all", "--force")
+    tree = git(destination, "write-tree")
+    if tree != project["expected_tree"]:
+        raise CheckoutError(f"Git tree {tree} of the snapshot archive differs from the locked "
+                            f"{project['expected_tree']}")
+    message = f"crux snapshot of {project['revision']}\n\nFiles of {lock['asset_name']}.\n"
+    commit = git(destination, "commit-tree", tree, "-m", message, env=SNAPSHOT_COMMIT_ENV)
+    git(destination, "update-ref", "--no-deref", "HEAD", commit)
+
+
+def snapshot_tree_present(project, destination):
+    return (project.get("archive_type") == SNAPSHOT
+            and git(destination, "rev-parse", "HEAD^{tree}", check=False) == project["expected_tree"])
+
+
 def checkout(project, destination, snapshot_source):
     revision = project["revision"]
     if (destination / ".git").exists():
@@ -90,7 +134,7 @@ def checkout(project, destination, snapshot_source):
         changes = git(destination, "status", "--porcelain", "--untracked-files=no", check=False)
         if changes:
             raise CheckoutError("tracked changes; left untouched")
-        if head == revision:
+        if head == revision or snapshot_tree_present(project, destination):
             return "present"
     elif destination.is_symlink() or destination.is_file():
         raise CheckoutError("exists and is not a directory; left untouched")
@@ -99,8 +143,11 @@ def checkout(project, destination, snapshot_source):
         git(destination, "init", "--quiet")
     if project.get("archive_type") == SNAPSHOT:
         if snapshot_source is None:
-            raise CheckoutError("private snapshot: pass --snapshot with a bundle or repository holding "
-                                f"commit {revision}")
+            raise CheckoutError("private snapshot: pass --snapshot with its Release tar.gz asset, or a bundle "
+                                f"or repository holding commit {revision}")
+        if snapshot_source.endswith(".tar.gz"):
+            extract_snapshot(project, destination, Path(snapshot_source))
+            return "fetched"
         fetch(destination, snapshot_source, revision, shallow=False)
     else:
         fetch(destination, project["url"], revision, shallow=True)
@@ -172,7 +219,8 @@ def main(argv=None):
     parser.add_argument("--tree", type=Path, default=Path.home() / "crux-pe13-offline-2026-09-25/pe13")
     parser.add_argument("--kernel", type=Path, default=Path.home() / "crux-kernel-cepheus")
     parser.add_argument("--snapshot", action="append", default=[], metavar="PATH=SOURCE",
-                        help="Git bundle or repository holding a snapshot project's locked commit")
+                        help="a snapshot project's Release tar.gz asset, or a Git bundle or repository "
+                             "holding its locked commit")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--only", action="append", default=[], metavar="PATH",
                         help="limit to these project paths (for a retry or a trial)")
@@ -187,7 +235,8 @@ def main(argv=None):
     for item in args.snapshot:
         path, sep, source = item.partition("=")
         if not sep or path not in snapshot_paths or not Path(source).exists():
-            parser.error(f"--snapshot needs one of {sorted(snapshot_paths)}=<existing bundle or repository>")
+            parser.error(f"--snapshot needs one of {sorted(snapshot_paths)}=<existing tar.gz asset, bundle "
+                         "or repository>")
         sources[path] = str(Path(source).resolve())
     unknown = set(args.only) - set(all_paths)
     if unknown:

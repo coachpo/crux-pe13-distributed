@@ -1,5 +1,6 @@
 """Host fixtures for checkout-from-lock.py on local Git remotes, checked with check_local_source.py."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,14 @@ def remote(root, name, files):
     return path, revision, tree
 
 
+def release_archive(repository, commit, path):
+    """The snapshot Release asset: `git archive` of a commit, which records it in the pax header."""
+    git(repository, "archive", "--format=tar.gz", "-o", str(path), commit)
+    return {"repository": "owner/vendor-gms-snapshot", "repository_id": 1, "release_id": 2,
+            "tag": f"snapshot-{commit}", "asset_id": 3, "asset_name": path.name,
+            "size_bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 class CheckoutFromLock(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="crux-lock-"))
@@ -50,6 +59,8 @@ class CheckoutFromLock(unittest.TestCase):
         gms, gms_rev, gms_tree = remote(self.root, "gms", {"gms.mk": "gms\n"})
         self.bundle = self.root / "gms.bundle"
         git(gms, "bundle", "create", str(self.bundle), "--all")
+        self.archive = self.root / f"vendor-gms-{gms_rev}.tar.gz"
+        snapshot_lock = release_archive(gms, gms_rev, self.archive)
         self.revisions = {"build/make": make_rev, "build/make/tools/child": child_rev,
                           "kernel/xiaomi/crux-pe-cepheus": kern_rev, "vendor/gms": gms_rev}
         self.lock = {"projects": [
@@ -57,7 +68,8 @@ class CheckoutFromLock(unittest.TestCase):
             {"path": "build/make/tools/child", "url": child.as_uri(), "revision": child_rev},
             {"path": "kernel/xiaomi/crux-pe-cepheus", "url": kern.as_uri(), "revision": kern_rev},
             {"path": "vendor/gms", "url": "https://github.com/owner/vendor-gms-snapshot", "revision": gms_rev,
-             "expected_tree": gms_tree, "archive_type": "github-release-snapshot", "release_snapshot": {}},
+             "expected_tree": gms_tree, "archive_type": "github-release-snapshot",
+             "release_snapshot": snapshot_lock},
         ], "layout": [
             {"destination": "Makefile", "source": "build/make/core/root.mk", "type": "copy"},
             {"destination": "Android.bp", "source": "build/make/root.bp", "type": "link"},
@@ -109,6 +121,47 @@ class CheckoutFromLock(unittest.TestCase):
         code, report = self.run_tool("--snapshot", f"vendor/gms={self.bundle}")
         self.assertEqual(code, 1)
         self.assertIn("Git tree differs", report["problems"][0]["problem"])
+
+    def test_release_archive_snapshot_passes_the_b_source_check(self):
+        code, report = self.run_tool("--snapshot", f"vendor/gms={self.archive}")
+        self.assertEqual((code, report["fetched"], report["problems"]), (0, 4, []))
+        gms = self.tree / "vendor/gms"
+        self.assertEqual(git(gms, "rev-parse", "HEAD^{tree}"), self.lock["projects"][3]["expected_tree"])
+        self.assertNotEqual(git(gms, "rev-parse", "HEAD"), self.revisions["vendor/gms"])
+        self.assertEqual(git(gms, "status", "--porcelain"), "")
+        self.assertEqual(self.check(), 0)
+        code, report = self.run_tool("--snapshot", f"vendor/gms={self.archive}")
+        self.assertEqual((code, report["present"], report["problems"]), (0, 4, []))
+        # The local commit stands in for the locked commit only through the locked tree.
+        self.lock["projects"][3]["expected_tree"] = "0" * 40
+        self.manifest.write_text(json.dumps(self.lock))
+        self.assertNotEqual(self.check(), 0)
+
+    def test_release_archive_must_match_its_locked_digest(self):
+        self.lock["projects"][3]["release_snapshot"]["sha256"] = "0" * 64
+        self.manifest.write_text(json.dumps(self.lock))
+        code, report = self.run_tool("--snapshot", f"vendor/gms={self.archive}")
+        self.assertEqual(code, 1)
+        self.assertIn("SHA-256 differs", report["problems"][0]["problem"])
+        self.assertFalse((self.tree / "vendor/gms/gms.mk").exists())
+
+    def test_release_archive_must_record_the_locked_commit(self):
+        later = self.root / "later.tar.gz"
+        self.lock["projects"][3]["release_snapshot"].update(
+            {key: value for key, value in release_archive(self.root / "remotes/gms", "HEAD", later).items()
+             if key in ("size_bytes", "sha256")})
+        self.manifest.write_text(json.dumps(self.lock))
+        code, report = self.run_tool("--snapshot", f"vendor/gms={later}")
+        self.assertEqual(code, 1)
+        self.assertIn("commit differs from its pin", report["problems"][0]["problem"])
+
+    def test_release_archive_tree_must_match_the_lock(self):
+        self.lock["projects"][3]["expected_tree"] = "0" * 40
+        self.manifest.write_text(json.dumps(self.lock))
+        code, report = self.run_tool("--snapshot", f"vendor/gms={self.archive}")
+        self.assertEqual(code, 1)
+        self.assertIn("of the snapshot archive differs", report["problems"][0]["problem"])
+        self.assertNotEqual(self.check(), 0)
 
     def test_patched_project_is_checked_by_commit_not_by_its_patched_tree(self):
         self.lock["projects"][0].update(expected_tree="1" * 40,

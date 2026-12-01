@@ -287,11 +287,14 @@ the same locked source as A and packages the same signed ZIP. See
 about 2 h 40 min.
 
 B reads a Git checkout of every locked project at its pinned revision
-(`local/check_local_source.py` checks each HEAD). On a new VM,
+(`local/check_local_source.py` checks each HEAD; a snapshot project restored
+from its Release archive is checked by its tree). On a new VM,
 [`local/checkout-from-lock.py`](../local/README.md#b-build) creates it from the
 lock: shallow fetches by commit from googlesource, GitHub and GitLab, the kernel
 as its own checkout linked into the tree, the lock's layout, and the two snapshot
-projects from the Git bundles or repositories you pass with `--snapshot`. Then
+projects from what you pass with `--snapshot`: the snapshot Release tar.gz
+assets your lock names (size, SHA-256, recorded commit and tree checked against
+it), or Git bundles or repositories holding the locked commits. Then
 `build-pe13-local.sh` without `--resume` builds a cold managed cache.
 
 Packaging on the Mac needs Homebrew's `dtc` and `zstd`, the macOS

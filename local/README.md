@@ -77,17 +77,31 @@ TWRP v7 FIT byte for byte with `SOURCE_DATE_EPOCH=1795607012`, its timestamp.
    shallow Git checkout of every project of `config/cloud-source-manifest.json` at its
    locked revision under `$H/crux-pe13-offline-2026-09-25/pe13`, the kernel project as
    `$H/crux-kernel-cepheus` linked into the tree, and the lock's layout links and copies.
-   The two private snapshot projects come from a Git bundle or repository you provide
-   (their commit and tree must equal the lock). It can run again and keeps finished
-   projects and any project with tracked changes:
+   Pass each of the two private snapshot projects with `--snapshot` as either
+   - the `git archive` tar.gz asset of the snapshot Release the lock names
+     (`release_snapshot`). Its size, SHA-256 and recorded commit must equal the
+     lock; it has no commit object, so the project gets one local commit whose tree
+     must equal `expected_tree`; or
+   - a Git bundle or repository holding the locked commit (for example from the
+     Archive.org bundles): commit and tree must equal the lock.
+
+   It can run again and keeps finished projects and any project with tracked changes:
 
    ```sh
+   gh release download snapshot-<gms revision> -R <owner>/<gms snapshot repository> -D <dir>
+   gh release download snapshot-<faceunlock revision> -R <owner>/<faceunlock snapshot repository> -D <dir>
    orb -m cruxbuild python3 $M/crux-pe13-distributed/local/checkout-from-lock.py \
-     --snapshot vendor/gms=<gms bundle> --snapshot external/faceunlock=<faceunlock bundle> --jobs 8
+     --snapshot vendor/gms=<dir>/<gms asset>.tar.gz \
+     --snapshot external/faceunlock=<dir>/<faceunlock asset>.tar.gz --jobs 8
    ```
 
+   The revisions, repositories and asset names are the `release_snapshot` entries of
+   `config/cloud-source-manifest.json`; `<dir>` must be visible to the VM, such as a
+   path under `/mnt/mac`.
+
 1. Check the source tree in the VM. Every project must be at the pin of
-   `config/cloud-source-manifest.json` with no tracked change:
+   `config/cloud-source-manifest.json` (a snapshot project restored from its tar.gz
+   asset: at the locked tree) with no tracked change:
 
    ```sh
    M=/mnt/mac$PWD H=$(orb -m cruxbuild printenv HOME)

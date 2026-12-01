@@ -8,6 +8,9 @@ cloud source manifest it reads the checkout's HEAD, following symlinked
 project directories such as the kernel, and its tracked working-tree changes.
 Every revision must equal the manifest's and no tracked file may be modified;
 untracked files (nested checkouts, for example) are not code of the project.
+A private snapshot project (vendor/gms, external/faceunlock) may instead hold
+the locked Git tree in a local commit, as checkout-from-lock.py makes from the
+snapshot Release asset, which carries files but not the commit.
 Prints a JSON report and exits 1 on any difference.
 """
 
@@ -19,6 +22,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 MANIFEST = Path(__file__).resolve().parents[1] / "config/cloud-source-manifest.json"
+SNAPSHOT = "github-release-snapshot"
 
 
 def git(checkout, *argv):
@@ -33,8 +37,10 @@ def inspect(tree, project):
     head = git(checkout, "rev-parse", "HEAD")
     changes = git(checkout, "status", "--porcelain", "--untracked-files=no")
     if head != project["revision"]:
-        return {"path": project["path"], "problem": "revision differs", "expected": project["revision"],
-                "actual": head}
+        tree = git(checkout, "rev-parse", "HEAD^{tree}")
+        if project.get("archive_type") != SNAPSHOT or tree != project["expected_tree"]:
+            return {"path": project["path"], "problem": "revision differs", "expected": project["revision"],
+                    "actual": head}
     if changes is None or changes:
         return {"path": project["path"], "problem": "tracked changes", "changes": (changes or "").splitlines()[:20]}
     return None
