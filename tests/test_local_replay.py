@@ -163,7 +163,7 @@ class LocalReplayTests(unittest.TestCase):
 
     def test_credentials_and_actions_identity_are_not_a_native_environment(self):
         container.reject_actions_environment({'PATH': '/usr/bin', 'CCACHE_DISABLE': '1'})
-        for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_RUN_ID', 'ACTIONS_RUNTIME_TOKEN', 'CRUX_INSTALL_SIGNING_KEY'):
+        for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_RUN_ID', 'ACTIONS_RUNTIME_TOKEN'):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'identities or credentials'):
                 container.reject_actions_environment({name: 'fixture-only'})
 

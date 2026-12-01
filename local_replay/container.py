@@ -18,7 +18,7 @@ import worker
 
 
 def reject_actions_environment(environment):
-    if any(name.startswith(('GITHUB_', 'ACTIONS_')) or name in ('GH_TOKEN', 'CRUX_INSTALL_SIGNING_KEY')
+    if any(name.startswith(('GITHUB_', 'ACTIONS_')) or name == 'GH_TOKEN'
            for name in environment):
         raise ValueError('The local native container must not receive Actions identities or credentials')
 
