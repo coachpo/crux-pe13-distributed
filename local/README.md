@@ -25,9 +25,12 @@ kernel handoff must arm and check the U-Boot watchdog.
 Paths below are relative to the workspace root, and the commands run from there.
 `M=/mnt/mac$PWD` is the same directory as the VM sees it, and
 `H=$(orb -m cruxbuild printenv HOME)` is the VM build user's home.
-Host inputs outside the repositories live in `~/Crux-Inputs/` (deployed U-Boot
-images) and `~/Crux-Rescue/` (rescue material); the B install
-private key is `~/.crux-keys/crux-b-install-2026-11-07.pem`.
+The maintainer's host inputs outside the repositories live in `~/Crux-Inputs/`
+(deployed U-Boot images) and `~/Crux-Rescue/` (rescue material), and the install
+private key that matches `keys/` is `~/.crux-keys/crux-b-install-2026-11-07.pem`.
+Anyone else signs with their own key and install TWRP ([Install key](#install-key)).
+The full sequence from a new Mac to an installed phone is in
+[`docs/guide.md`](../docs/guide.md).
 
 Device helpers need pyserial:
 
@@ -85,19 +88,32 @@ TWRP v7 FIT byte for byte with `SOURCE_DATE_EPOCH=1795607012`, its timestamp.
    - a Git bundle or repository holding the locked commit (for example from the
      Archive.org bundles): commit and tree must equal the lock.
 
-   It can run again and keeps finished projects and any project with tracked changes:
+   It can run again and keeps finished projects and any project with tracked changes.
+
+   With the `CRUXBK` USB source mirror, fetch the PixelExperience and googlesource
+   projects from it: extract the baseline package's `pe13/.repo/project-objects/`
+   in the VM (commands in [`docs/guide.md`](../docs/guide.md#2-build-the-pe-source-tree))
+   and let `usb-mirror-gitconfig.py` write one exact URL rewrite per locked project,
+   to the mirror when it holds the pinned commit and otherwise to the project's own
+   URL. Its stderr report names every project left on its remote and why:
 
    ```sh
    gh release download snapshot-<gms revision> -R <owner>/<gms snapshot repository> -D <dir>
    gh release download snapshot-<faceunlock revision> -R <owner>/<faceunlock snapshot repository> -D <dir>
-   orb -m cruxbuild python3 $M/crux-pe13-distributed/local/checkout-from-lock.py \
+   orb -m cruxbuild python3 $M/crux-pe13-distributed/local/usb-mirror-gitconfig.py \
+     --forks /mnt/mac/Volumes/CRUXBK/pe13-pe-forks \
+     --objects $H/usb-baseline/crux-pe13-offline-2026-09-25/pe13/.repo/project-objects \
+     > out/usb-mirror.gitconfig
+   orb -m cruxbuild env GIT_CONFIG_GLOBAL=$M/out/usb-mirror.gitconfig \
+     python3 $M/crux-pe13-distributed/local/checkout-from-lock.py \
      --snapshot vendor/gms=<dir>/<gms asset>.tar.gz \
      --snapshot external/faceunlock=<dir>/<faceunlock asset>.tar.gz --jobs 8
    ```
 
    The revisions, repositories and asset names are the `release_snapshot` entries of
    `config/cloud-source-manifest.json`; `<dir>` must be visible to the VM, such as a
-   path under `/mnt/mac`.
+   path under `/mnt/mac`. Without the drive, drop `env GIT_CONFIG_GLOBAL=…`; every
+   project then comes from its original remote.
 
 1. Check the source tree in the VM. Every project must be at the pin of
    `config/cloud-source-manifest.json` (a snapshot project restored from its tar.gz
@@ -141,6 +157,8 @@ TWRP v7 FIT byte for byte with `SOURCE_DATE_EPOCH=1795607012`, its timestamp.
    - After sepolicy, privileged app or native module changes, first run
      `m selinux_policy sepolicy.recovery <modules>` in a throwaway overlay
      state; the full build runs about 2.5 h and neverallow checks run late.
+   - Without a managed cache yet, omit `--resume`; the first build creates the
+     cache that later builds resume.
 
 3. Package on the Mac. `prepare-pe13-local-payload.sh <BUILD> <state> out/<evidence>`
    collects the four images, raw system/vendor, FIT inputs and kernel symbols,
@@ -148,15 +166,38 @@ TWRP v7 FIT byte for byte with `SOURCE_DATE_EPOCH=1795607012`, its timestamp.
    (its boot contract carries no device identity), validates the images (PE fstab routing, native guard,
    development ADB properties) and writes the unsigned payload with
    `scripts/crux_zip.py prepare`. It uses the Mac `mkimage` of the
-   [Mac packaging tools](#mac-packaging-tools); `MKIMAGE` selects another.
+   [Mac packaging tools](#mac-packaging-tools); `MKIMAGE` selects another. The ZIP
+   accepts the install TWRP profile of `config/install-twrp.json` (the maintainer's
+   key); with your own key, set `INSTALL_TWRP_PROFILES` to the `profile_id` of the
+   install TWRP you derived ([RAM-only install TWRP](#ram-only-install-twrp)).
 
-4. Sign with the B install private key and finalize:
+4. Sign with the install private key and finalize with its public key (the
+   maintainer's pair shown; see [Install key](#install-key) for your own):
 
    ```sh
    python3 crux-pe13-distributed/scripts/crux_zip.py sign --payload <payload> --key ~/.crux-keys/crux-b-install-2026-11-07.pem
    python3 crux-pe13-distributed/scripts/crux_zip.py finalize --payload <payload> \
      --public-key crux-pe13-distributed/keys/crux-b-install-2026-11-07.pub.pem --out <dir>
    ```
+
+## Install key
+
+The ZIP is signed with a P-256 key; the install TWRP holds its public half as raw
+64-byte X||Y and installs only ZIPs that verify with it. Make your own with
+Homebrew's OpenSSL and keep the private key out of every repository and log:
+
+```sh
+openssl=$(brew --prefix openssl@3)/bin/openssl
+mkdir -p ~/.crux-keys && chmod 700 ~/.crux-keys
+(umask 077 && $openssl ecparam -name prime256v1 -genkey -noout -out ~/.crux-keys/crux-install.pem)
+$openssl ec -in ~/.crux-keys/crux-install.pem -pubout -out <dir>/crux-install.pub.pem
+$openssl ec -in ~/.crux-keys/crux-install.pem -pubout -outform DER | tail -c 64 > <dir>/crux-install.p256.pub
+```
+
+Derive an install TWRP with the raw key (`build-b-twrp.py --public-key
+<dir>/crux-install.p256.pub`), package with `INSTALL_TWRP_PROFILES` set to its
+`profile_id`, sign with the private key and finalize with the PEM public key.
+`config/install-twrp.json` and `keys/` stay the path A pins.
 
 ## Install
 
@@ -165,8 +206,8 @@ The signed ZIP is the only install entry. It formats `peuserdata` and
 the GPT name stubs, the unused cache slots or the GPT.
 
 From the Recovery-container U-Boot menu choose *Enable fastboot mode*,
-`fastboot boot` the RAM-only install TWRP v6 (`config/install-twrp.json` pins
-it), `adb push` the ZIP to `/tmp`, install it in TWRP and confirm with Volume
+`fastboot boot` the RAM-only install TWRP whose profile the ZIP accepts
+(`config/install-twrp.json` for the maintainer's key), `adb push` the ZIP to `/tmp`, install it in TWRP and confirm with Volume
 Up. The installer checks the signature, serial (`any`), container U-Boot and
 partition layout, writes `pesystem`/`pevendor`, stages both FITs and reboots;
 the container lands them over the full Recovery `0x38000 × 0x3b00` and ROM
@@ -252,8 +293,9 @@ bounded recovery capabilities, no Qualcomm decryption services, TWRP's default
 RAM folder, the zip-flash slider settings, the B public key (raw 64-byte form in
 `keys/`) and a new profile ID. `ram_twrp_pack.py` holds its FIT and CPIO
 helpers; `test-build-b-twrp.py` covers the ramdisk and DT checks. Rerun it only
-when the B key, TWRP or the PE extents change and publish the result as a new
-tool Release, then update `config/install-twrp.json`.
+when the install key, TWRP or the PE extents change. For path A, publish the
+result as a new tool Release, then update `config/install-twrp.json`; a local
+package names its `profile_id` in `INSTALL_TWRP_PROFILES` instead.
 
 The guard decides from sysfs before any ioctl. When the named partitions sit on
 their nodes and the four PE targets match one known LUN0 layout (the former
@@ -287,8 +329,8 @@ The Boot and Recovery U-Boot images are built in `crux-uboot/tools/crux/`.
 ## Tests
 
 `test-ram-boot-pe13.py`, `test-lun0-gpt.py`, `test-write-lun0-gpt.py`,
-`test-b-host-profile.py`, `test-build-b-twrp.py` and `test-checkout-from-lock.py`
-run on the Mac. `test-ram-twrp-preinit.py` builds the
+`test-b-host-profile.py`, `test-build-b-twrp.py`, `test-checkout-from-lock.py` and
+`test-usb-mirror-gitconfig.py` run on the Mac. `test-ram-twrp-preinit.py` builds the
 guard with `-DCRUX_GUARD_TEST` against a synthetic sysfs and needs Linux, so run
 it in the VM (`orb -m cruxbuild bash -lc "cd /tmp && python3
 $M/crux-pe13-distributed/local/test-ram-twrp-preinit.py"`).
