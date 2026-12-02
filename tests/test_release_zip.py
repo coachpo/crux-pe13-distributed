@@ -231,9 +231,12 @@ class ReleaseZipTests(unittest.TestCase):
 
     def test_unpinned_twrp_is_rejected_without_fetching(self):
         with TemporaryDirectory() as directory:
+            pin = Path(directory) / "pin.json"
+            pin.write_text(json.dumps({"schema_version": 1, "release_tag": None, "name": "recovery.img",
+                                       "bytes": None, "sha256": None}))
             opener = mock.Mock()
             with self.assertRaisesRegex(release_zip.ReleaseError, "No valid standalone TWRP Release pin"):
-                release_zip.fetch_twrp(directory, opener=opener)
+                release_zip.fetch_twrp(directory, pin, opener)
             opener.assert_not_called()
 
     def test_twrp_requires_tag_asset_byte_count_and_hash(self):
