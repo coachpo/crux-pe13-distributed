@@ -234,6 +234,17 @@ def ota_source_inputs(source_root, target_files_edge, ota_edge):
     return {edge: [str(path) for path in paths] for edge, paths in inputs.items()}
 
 
+def appcompat_source_inputs(native, source_root, out_root):
+    # art/tools/veridex/appcompat.sh exits 1 unless its cwd (the source root)
+    # holds an art directory, and says why only in the module's appcompat log.
+    script = str(Path(out_root) / 'host/linux-x86/bin/appcompat.sh') + ' --dex-file='
+    readers = sorted(edge for edge, entry in native.items() if script in entry.get('command', ''))
+    source = Path(source_root) / 'art/tools/veridex/appcompat.sh'
+    if readers and not source.is_file():
+        raise ValueError('Missing pinned appcompat source input: ' + str(source))
+    return {edge: [str(source)] for edge in readers}
+
+
 def target_files_staging_dependencies(records, producers, out_root, target_files):
     """AOSP copies whole trees; Ninja order-only descendants still belong in them."""
     product = Path(out_root) / 'target/product/crux'
@@ -446,6 +457,9 @@ def integrate(args):
         mutations.dependencies(system_reads, 'installed dependencies in the consumed system staging tree')
         ota_reads = target_files_staging_dependencies(records, producers, out_root, target_files)
         mutations.dependencies(ota_reads, 'installed dependencies copied by target-files packaging')
+        appcompat_reads = appcompat_source_inputs(native, source_root, out_root)
+        mutations.dependencies(appcompat_reads, 'appcompat.sh requires the art source directory in its cwd')
+        receipt['appcompat_readers'] = len(appcompat_reads)
         receipt['target_files_staging_imports'] = ota_reads[producers[str(target_files)]]
         receipt['system_staging_imports'] = {
             records[edge]['outputs'][0]: paths for edge, paths in system_reads.items()}

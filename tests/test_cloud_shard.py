@@ -215,6 +215,46 @@ class CloudShardTests(unittest.TestCase):
             self.assertEqual(new['export_producers'][str(p)], actions[str(p)]['id'])
         self.assertEqual(actions[str(final)]['external_inputs'], [str(image)])
 
+    def test_appcompat_readers_slice_the_art_directory_their_script_requires(self):
+        out = self.root / 'out'
+        script = out / 'host/linux-x86/bin/appcompat.sh'
+        source_script = self.source / 'art/tools/veridex/appcompat.sh'
+        prebuilt = out / 'soong/.intermediates/vendor/gms/common/Stub/zip-aligned/Stub.apk'
+        package = out / 'target/product/crux/obj/APPS/Stub_intermediates/package.apk'
+        ninja = self.root / 'appcompat.ninja'
+        ninja.write_text(
+            'rule install\n  command = cp $in $out\n'
+            'rule app\n  command = /bin/bash -c "(cp $in $out) && (PACKAGING=pkg '
+            f'{script} --dex-file=$out 2>&1 >> stub.log)"\n'
+            f'build {script}: install {source_script}\n'
+            f'build {prebuilt}: install\n'
+            f'build {package}: app {prebuilt} | {script}\n'
+            f'build apps: phony {package}\n')
+        db = self.root / 'appcompat.sqlite'
+        shard.graph.index_graph(ninja, self.source, db)
+        current = shard.graph.Graph(db)
+        records, producers = current.edge_records(current.closure(['apps'])['edge_ids'])
+        native = current.native_metadata(records)
+        current.db.close()
+        with self.assertRaisesRegex(ValueError, 'Missing pinned appcompat source input'):
+            shard.appcompat_source_inputs(native, self.source, out)
+        source_script.parent.mkdir(parents=True)
+        source_script.write_text('#!/bin/bash\n')
+        additions = shard.appcompat_source_inputs(native, self.source, out)
+        self.assertEqual(additions, {producers[str(package)]: [str(source_script)]})
+
+        mutation = shard.Mutations(db)
+        mutation.dependencies(additions, 'test appcompat source directory')
+        mutation.publish()
+        current = shard.graph.Graph(db)
+        self.addCleanup(current.db.close)
+        plan = current.shard(['apps'], self.root / 'appcompat-plan', 1)
+        actions = {path: job for wave in plan['waves'] for job in wave for path in job['targets']}
+        self.assertNotEqual(actions[str(package)]['id'], actions[str(script)]['id'])
+        manifest = json.loads((self.root / 'appcompat-plan' / actions[str(package)]['id']
+                               / 'manifest.json').read_text())
+        self.assertIn(str(source_script), manifest['leaf_inputs'])
+
 
 if __name__ == '__main__':
     unittest.main()
