@@ -1606,7 +1606,7 @@
     },
     {
       "path": "bootable/recovery",
-      "revision": "44443e382969fdd96f7d3fc5917f7bd9bd81ad4c",
+      "revision": "1ff56543021f9e53713d9767697b2984e09f1d40",
       "url": "https://github.com/coachpo/crux-pe13-recovery"
     },
     {
@@ -1716,15 +1716,15 @@
       "url": "https://github.com/PixelExperience/device_qcom_sepolicy_vndr-legacy-um"
     },
     {
-      "expected_tree": "8198aeee9e8904e6feeff3dafaa2bfb85eff2e25",
+      "expected_tree": "6e46ef1f79b2f38aecb002b0fc3388855b1b138a",
       "patches": [
         {
-          "path": "config/source-patches/device-crux-dev-marker-2026112851.patch",
-          "sha256": "3882a7334796bd74b4b95a0957817dfd62c9b8f88a699ad6328695c8e6677444"
+          "path": "config/source-patches/device-crux-dev-marker-2026120250.patch",
+          "sha256": "be5cfb62deeeb9c5de5c49cc3b277354184c9a48cc3212d3af2994ee8c6f4754"
         }
       ],
       "path": "device/xiaomi/crux",
-      "revision": "bec1f37c0345befaf9a7e5e70897f2b38304368f",
+      "revision": "2db1f178f6eb70b884c99b4c9b38825a0f202cc6",
       "url": "https://github.com/coachpo/device_xiaomi_crux"
     },
     {
@@ -6306,7 +6306,7 @@
     },
     {
       "path": "packages/modules/adb",
-      "revision": "818b41c4d8e32f8da7580493be9ff0ff6efa2a7a",
+      "revision": "bdec3e40a25d5dac7511ddc1416ed4db9179916b",
       "url": "https://github.com/coachpo/crux-pe13-adb"
     },
     {
@@ -6817,7 +6817,7 @@
     },
     {
       "path": "system/core",
-      "revision": "ceabe19c2fa9239dfc39753db5c2db65ea464524",
+      "revision": "272120756ea1375cce779b6df5c7ab74c6f3171a",
       "url": "https://github.com/coachpo/crux-pe13-system-core"
     },
     {
@@ -7272,7 +7272,7 @@
     },
     {
       "path": "vendor/aosp",
-      "revision": "4c290fc50009189397df519eea2f61a8167195f8",
+      "revision": "3bf664389e6070760970d8d347278a9e2763c078",
       "url": "https://github.com/coachpo/crux-pe13-vendor-aosp"
     },
     {
