@@ -111,18 +111,20 @@ def release_body(source):
             "verified compile summary has no per-task reuse provenance for the release record")
     reuse_json = json.dumps(reuse, indent=2, sort_keys=True)
     return (
-        "Crux PE13 full non-A/B OTA (aosp_crux-userdebug), built by GitHub Actions.\n\n"
+        "Crux PE13 full non-A/B OTA (`aosp_crux-userdebug`) for Xiaomi Mi 9 Pro 5G (crux), "
+        "built by GitHub Actions.\n\n"
+        "**Install:** stock ABL, official partition table, the attached TWRP `recovery.img` in "
+        "`recovery`. Every install, including an upgrade, starts with **Format Data** in TWRP; "
+        "installing over existing data is not tested. The OTA does not overwrite TWRP. "
+        f"[Installation guide](https://github.com/{repository()}/blob/main/docs/guide.md#installing).\n\n"
+        "**Verify:** check the OTA against its `.sha256`. The public AOSP testkey signature checks "
+        "integrity, not the publisher. The chain validates each release on the host; releases are "
+        "not tested on a device one by one.\n\n"
+        "<details>\n<summary>Build provenance</summary>\n\n"
         f"[Verified assembly](https://github.com/{repository()}/actions/runs/{source.assembly_run}) · "
         f"[Compile and verified shard origins](https://github.com/{repository()}/actions/runs/{source.compile_run}).\n\n"
-        "Use stock ABL with the official Crux partition table and the attached standalone TWRP "
-        "(recovery.img). For every install, including an upgrade from an earlier release, restore "
-        "the official partition layout if necessary, back up your data, and select **Format Data** "
-        "in TWRP before installing the OTA; installing over existing data is not tested. The OTA "
-        "does not overwrite TWRP.\n\n"
-        "The public AOSP testkey signature checks package integrity; it does not authenticate "
-        "the publisher. This release has host validation only; device acceptance is separate.\n\n"
         "Validated per-task reuse provenance (mode, semantic key, and origin run/artifact):\n\n"
-        "```json\n" + reuse_json + "\n```\n\n" + provenance(source))
+        "```json\n" + reuse_json + "\n```\n\n</details>\n\n" + provenance(source))
 
 
 def next_tag(api, build, assembly_run):
@@ -161,7 +163,7 @@ def verify_release(api, source, assets, release):
     if release is None:
         require(ref is None, f"Git tag exists without a matching release: {source.tag}")
         return set(assets)
-    require(release.get("tag_name") == source.tag and release.get("prerelease") is True
+    require(release.get("tag_name") == source.tag and release.get("prerelease") is False
             and isinstance(release.get("draft"), bool)
             and release.get("target_commitish") == RELEASE_TARGET
             and provenance(source) in (release.get("body") or "").splitlines(),
@@ -206,10 +208,10 @@ def deliver(api, source, staged, assets, operation):
         release_id = release["id"]
         try:
             published = api.api(f"releases/{release_id}", method="PATCH",
-                                payload={"draft": False, "prerelease": True, "make_latest": "false"})
-            require(published.get("draft") is False and published.get("prerelease") is True
+                                payload={"draft": False, "prerelease": False, "make_latest": "true"})
+            require(published.get("draft") is False and published.get("prerelease") is False
                     and published.get("tag_name") == source.tag and published.get("published_at"),
-                    "GitHub did not confirm the expected prerelease")
+                    "GitHub did not confirm the expected latest release")
         except (ReleaseError, OSError, ValueError, subprocess.SubprocessError) as error:
             raise ReleaseError(
                 f"publish not confirmed for {source.tag}; inspect its live release state "
@@ -222,7 +224,7 @@ def deliver(api, source, staged, assets, operation):
         release = api.api("releases", method="POST",
                           payload={"tag_name": source.tag, "target_commitish": RELEASE_TARGET,
                                    "name": f"Crux PE13 {source.tag}", "body": release_body(source),
-                                   "draft": True, "prerelease": True, "make_latest": "false"})
+                                   "draft": True, "prerelease": False, "make_latest": "false"})
         require(release.get("draft") is True, "GitHub did not create a draft")
         missing = verify_release(api, source, assets, release)
     release_id = release["id"]

@@ -56,7 +56,7 @@ class FakeReleases:
             return deepcopy(self.release)
         elif method == "PATCH" and endpoint == "releases/123":
             assert self.release["draft"] is True
-            assert payload == {"draft": False, "prerelease": True, "make_latest": "false"}
+            assert payload == {"draft": False, "prerelease": False, "make_latest": "true"}
             self.writes.append(("publish", self.release["tag_name"]))
             self.release.update(payload, published_at="2026-11-09T16:10:00Z")
             self.refs = [{"ref": f"refs/tags/{self.release['tag_name']}",
@@ -212,6 +212,10 @@ class ReleaseZipTests(unittest.TestCase):
         self.assertIn('"key": "' + "e" * 64 + '"', body)
         self.assertIn('"run_id": "41900000001"', body)
         self.assertIn('"artifact_digest": "sha256:' + "f" * 64 + '"', body)
+        # The provenance is folded, and release lookups still find the marker line.
+        self.assertLess(body.index("<details>"), body.index('"mode": "reused"'))
+        self.assertLess(body.index('"mode": "reused"'), body.index("</details>"))
+        self.assertEqual(body.splitlines()[-1], release_zip.provenance(self.source))
 
     def test_release_operation_drafts_and_publishes_the_selected_tag(self):
         argv = ["release_zip.py", "--operation", "release", "--assembly-run", self.source.assembly_run]

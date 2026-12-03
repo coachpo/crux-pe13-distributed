@@ -54,7 +54,7 @@ LOCAL diagnostic outputs must never become A build or publication inputs.
 | Prepare | `freeze-standard.yml` uses `config/cloud-source-manifest.json` and its pinned projects, patches and toolchains to create a fresh Soong/Kati graph. `prepare-standard.yml` indexes, slices and audits the cold input closure without compressing a capsule for every shard. The registry binds the current plan and each audited input descriptor. |
 | Compile | `build-standard.yml` admits the current graph/index/registry and creates `cloud-build-context`. Actual dependency waves, admitted against `config/cloud-sharding-profile.json`, resolve each task only after its real predecessor outputs are known. A verified hit is adopted with original native provenance and a current-execution receipt; only a miss materializes a verified current capsule and runs native compilation. The summary validates every declared workflow slot, current receipt and original native output binding. |
 | Assemble and verify | `assemble-standard.yml` admits same-run producer archives, verifies the OTA metadata, device assertion, writes, testkey signature, actual image bytes and privacy scan, then retains the unchanged OTA, checksum and receipt as an Actions artifact. |
-| Release | `release.yml` binds the OTA to its successful compile and assembly, then verifies `recovery.img` against `config/twrp-recovery.json`. It can preflight without Release writes, stage a draft or publish a complete prerelease `crux-pe13-<build>-v<n>`. |
+| Release | `release.yml` binds the OTA to its successful compile and assembly, then verifies `recovery.img` against `config/twrp-recovery.json`. It can preflight without Release writes, stage a draft or publish a complete release `crux-pe13-<build>-v<n>`, marked as the latest release. |
 
 A failed stage, dispatch or nightly check opens the issue `PE13 cloud build
 <build> failed`, assigned to the owner, or comments on it if it is open. Re-run
@@ -104,13 +104,14 @@ recovery, input reuse, expiry rules and release checks.
 
 ## OTA and installation
 
-A prerelease carries `aosp_crux-ota-<build>.zip`, its `.sha256` and the
-standalone TWRP `recovery.img`. The OTA updates system, vendor, boot, dtbo and
-vbmeta; it does not write recovery, firmware or user data. For every install,
-including a later release, restore the official partition layout as needed and
-Format Data in TWRP first; installing over existing data is not tested.
-The public AOSP testkey checks integrity, not authorship. See the [installation
-guide](docs/guide.md#installing).
+A release carries `aosp_crux-ota-<build>.zip`, its `.sha256` and the
+standalone TWRP `recovery.img`. Each release is validated on the host by the
+chain; releases are not tested on a device one by one. The OTA updates system,
+vendor, boot, dtbo and vbmeta; it does not write recovery, firmware or user
+data. For every install, including a later release, restore the official
+partition layout as needed and Format Data in TWRP first; installing over
+existing data is not tested. The public AOSP testkey checks integrity, not
+authorship. See the [installation guide](docs/guide.md#installing).
 
 ## Checks
 
