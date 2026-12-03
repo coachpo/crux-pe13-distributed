@@ -226,17 +226,6 @@ class ReleaseSourceTests(unittest.TestCase):
         self.assertEqual((result.compile_run, result.assembly_commit, result.build), (COMPILE_RUN, WORKER, BUILD))
         self.assertEqual(result.ota.name, OTA)
         self.assertEqual(result.ota_sha256, sha(result.ota.read_bytes()))
-        self.assertEqual(result.reuse_provenance["w000-s000"]["mode"], "built")
-
-    def test_verified_build_exposes_compact_reuse_origin_map(self):
-        result = self.invoke(with_reuse=True)
-        self.assertEqual(set(result.reuse_provenance), {item['id'] for item in valid_summary()['producers']})
-        reused = result.reuse_provenance['w000-s000']
-        self.assertEqual(reused['mode'], 'reused')
-        self.assertEqual(reused['origin'], {'run_id': '41999999999', 'worker_commit': 'c' * 40,
-                                            'artifact_id': 123, 'artifact_digest': 'sha256:' + 'd' * 64})
-        self.assertNotIn('outputs', reused)
-        self.assertNotIn('native_receipt', reused)
 
     def test_reused_content_failure_is_typed_only_after_provenance_validation(self):
         with self.assertRaises(source.ReuseContentError) as caught:

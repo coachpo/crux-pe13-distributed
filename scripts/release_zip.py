@@ -106,10 +106,6 @@ def provenance(source):
 
 
 def release_body(source):
-    reuse = getattr(source, "reuse_provenance", None)
-    require(isinstance(reuse, dict) and reuse,
-            "verified compile summary has no per-task reuse provenance for the release record")
-    reuse_json = json.dumps(reuse, indent=2, sort_keys=True)
     return (
         "Crux PE13 full non-A/B OTA (`aosp_crux-userdebug`) for Xiaomi Mi 9 Pro 5G (crux), "
         "built by GitHub Actions.\n\n"
@@ -119,12 +115,7 @@ def release_body(source):
         f"[Installation guide](https://github.com/{repository()}/blob/main/docs/guide.md#installing).\n\n"
         "**Verify:** check the OTA against its `.sha256`. The public AOSP testkey signature checks "
         "integrity, not the publisher. The chain validates each release on the host; releases are "
-        "not tested on a device one by one.\n\n"
-        "<details>\n<summary>Build provenance</summary>\n\n"
-        f"[Verified assembly](https://github.com/{repository()}/actions/runs/{source.assembly_run}) · "
-        f"[Compile and verified shard origins](https://github.com/{repository()}/actions/runs/{source.compile_run}).\n\n"
-        "Validated per-task reuse provenance (mode, semantic key, and origin run/artifact):\n\n"
-        "```json\n" + reuse_json + "\n```\n\n</details>\n\n" + provenance(source))
+        "not tested on a device one by one.\n\n" + provenance(source))
 
 
 def next_tag(api, build, assembly_run):

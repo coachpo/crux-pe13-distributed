@@ -61,7 +61,6 @@ class VerifiedBuild:
     artifact_id: int
     artifact_digest: str
     ota_sha256: str
-    reuse_provenance: dict | None = None
 
 
 def _require(ok: bool, message: str) -> None:
@@ -393,17 +392,6 @@ def verify_source(assembly_run: str, tag: str, work: Path) -> VerifiedBuild:
     reuse_map = summary.get("reuse")
     reused_tasks = sorted(task_id for task_id, record in (reuse_map if isinstance(reuse_map, dict) else {}).items()
                           if isinstance(record, dict) and record.get("mode") == "reused")
-    reuse_provenance = None
-    if isinstance(reuse_map, dict):
-        reuse_provenance = {}
-        for task_id, envelope in sorted(reuse_map.items()):
-            origin = envelope["origin"]
-            compact_origin = {"run_id": origin["run_id"], "worker_commit": origin["worker_commit"]}
-            if envelope["mode"] == "reused":
-                compact_origin["artifact_id"] = origin["artifact_id"]
-                compact_origin["artifact_digest"] = origin["artifact_digest"]
-            reuse_provenance[task_id] = {"mode": envelope["mode"], "key": envelope["key"],
-                                         "origin": compact_origin}
 
     artifact = _artifact(inventory, artifact_name)
     zip_path, zip_digest = _download_zip(artifact, work, token)
@@ -425,7 +413,7 @@ def verify_source(assembly_run: str, tag: str, work: Path) -> VerifiedBuild:
                                     reused_tasks=reused_tasks) from error
         raise
     return VerifiedBuild(tag, build, ota, assembly["head_sha"], assembly_run,
-                         compile_run, artifact["id"], zip_digest, ota_sha, reuse_provenance)
+                         compile_run, artifact["id"], zip_digest, ota_sha)
 
 
 def _verify_delivery(build, work, summary, assembly_producers, context):

@@ -92,10 +92,7 @@ class ReleaseZipTests(unittest.TestCase):
         self.source = SimpleNamespace(tag="crux-pe13-2026110303-v1", build="2026110303", assembly_commit="a" * 40,
                                       assembly_run="42059779500", compile_run="42018017251",
                                       artifact_id=13431937735, artifact_digest="sha256:" + "b" * 64,
-                                      ota_sha256="d" * 64,
-                                      reuse_provenance={"w000-s001": {"mode": "reused", "key": "e" * 64,
-                                          "origin": {"run_id": "41900000001", "worker_commit": "c" * 40,
-                                                     "artifact_id": 123456, "artifact_digest": "sha256:" + "f" * 64}}})
+                                      ota_sha256="d" * 64)
         self.api = FakeReleases()
 
     def deliver(self, operation):
@@ -205,16 +202,10 @@ class ReleaseZipTests(unittest.TestCase):
         self.assertEqual(release_zip.next_tag(self.api, build, "42059779501"), "crux-pe13-2026110303-v4")
         self.assertEqual(release_zip.next_tag(self.api, "2026110304", assembly), "crux-pe13-2026110304-v1")
 
-    def test_release_body_persists_validated_task_reuse_origin(self):
+    def test_release_body_ends_with_the_source_marker_line(self):
         body = release_zip.release_body(self.source)
-        self.assertIn("Compile and verified shard origins", body)
-        self.assertIn('"mode": "reused"', body)
-        self.assertIn('"key": "' + "e" * 64 + '"', body)
-        self.assertIn('"run_id": "41900000001"', body)
-        self.assertIn('"artifact_digest": "sha256:' + "f" * 64 + '"', body)
-        # The provenance is folded, and release lookups still find the marker line.
-        self.assertLess(body.index("<details>"), body.index('"mode": "reused"'))
-        self.assertLess(body.index('"mode": "reused"'), body.index("</details>"))
+        self.assertIn("**Format Data**", body)
+        # next_tag and verify_release find the release by this line.
         self.assertEqual(body.splitlines()[-1], release_zip.provenance(self.source))
 
     def test_release_operation_drafts_and_publishes_the_selected_tag(self):
