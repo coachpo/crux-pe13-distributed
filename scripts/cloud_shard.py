@@ -220,12 +220,14 @@ def system_staging_dependencies(records, producers, out_root):
 
 def ota_source_inputs(source_root, target_files_edge, ota_edge):
     # Releasetools reads the certificate pair by basename (-k testkey); the
-    # target-files recipe passes the AVB key through misc_info to a subprocess.
+    # target-files recipe passes the AVB keys through misc_info to a subprocess:
+    # the system chain key and the default BOARD_AVB_KEY_PATH that signs vbmeta.
     certificate = source_root / 'build/make/target/product/security/testkey'
+    avb_keys = source_root / 'external/avb/test/data'
     inputs = {
         ota_edge: [certificate.with_suffix('.x509.pem'), certificate.with_suffix('.pk8')],
         target_files_edge: [source_root / 'device/xiaomi/crux/releasetools.py',
-                            source_root / 'external/avb/test/data/testkey_rsa2048.pem'],
+                            avb_keys / 'testkey_rsa2048.pem', avb_keys / 'testkey_rsa4096.pem'],
     }
     for paths in inputs.values():
         for path in paths:
