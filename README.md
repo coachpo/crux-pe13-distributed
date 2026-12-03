@@ -106,9 +106,9 @@ recovery, input reuse, expiry rules and release checks.
 
 A prerelease carries `aosp_crux-ota-<build>.zip`, its `.sha256` and the
 standalone TWRP `recovery.img`. The OTA updates system, vendor, boot, dtbo and
-vbmeta; it does not write recovery, firmware or user data. On first install
-from another system or a nonstandard partition layout, restore the official
-layout as needed and Format Data in TWRP. Later OTAs install without formatting.
+vbmeta; it does not write recovery, firmware or user data. For every install,
+including a later release, restore the official partition layout as needed and
+Format Data in TWRP first; installing over existing data is not tested.
 The public AOSP testkey checks integrity, not authorship. See the [installation
 guide](docs/guide.md#installing).
 

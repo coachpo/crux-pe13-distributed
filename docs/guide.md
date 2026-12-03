@@ -90,22 +90,21 @@ Verify the OTA against its release checksum and use the standalone
 integrity, not the identity of the download's publisher. Check the Release
 and source-run provenance independently.
 
-**First install from another system or the former U-Boot route:** back up all
-data and confirm that the bootloader is unlocked, the official Crux partition
-table is restored, and compatible stock firmware is installed. A phone using
-a modified partition table must be restored to the official layout separately
-before using this OTA. In stock ABL fastboot, flash the verified standalone
-TWRP to `recovery`, then boot TWRP. In TWRP select **Wipe → Format Data**
-(this erases user data and resets metadata), then install the OTA from TWRP
-Install or ADB Sideload. Do not reboot into an unrelated system between
-formatting and installation.
+**Every install, including a later release:** back up all data and confirm
+that the bootloader is unlocked, the official Crux partition table is
+restored, and compatible stock firmware is installed. A phone using a modified
+partition table must be restored to the official layout separately before
+using this OTA. In stock ABL fastboot, flash the verified standalone TWRP to
+`recovery` (the OTA never overwrites it), then boot TWRP. In TWRP select
+**Wipe → Format Data** (this erases user data and resets metadata), then
+install the OTA from TWRP Install or ADB Sideload. Do not reboot into an
+unrelated system between formatting and installation. Installing an OTA over
+existing data without formatting is not tested.
 
-**Later upgrades:** boot the standalone TWRP and install the full OTA without
-formatting Data. Keep an independent backup. Do not downgrade the boot
-image's OS patch level: Keymaster may reject existing keys. For recovery use
-the verified TWRP backups and compatible retained OTA/recovery images, or
-restore verified official Crux firmware separately. Host checks on a ZIP
-do not establish device acceptance.
+Do not downgrade the boot image's OS patch level: Keymaster rejects keys
+created at a higher level. For recovery use the verified TWRP backups and
+compatible retained OTA/recovery images, or restore verified official Crux
+firmware separately. Host checks on a ZIP do not establish device acceptance.
 
 ## Recovery pin for A
 

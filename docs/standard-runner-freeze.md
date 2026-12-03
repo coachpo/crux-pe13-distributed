@@ -28,7 +28,7 @@ It allocates the build number, pins sources and marker, then starts freeze →
 prepare → compile → assembly → OTA publication without local inputs or
 per-stage manual dispatch. An active chain prevents a duplicate. Assistants need
 explicit owner authorization for dispatch/publication; the configured schedule
-runs independently. Installation is separate from Release; only a first install requires Format Data.
+runs independently. Installation is separate from Release; every install formats Data first.
 
 The stage controls below are for diagnosis/recovery, not a second normal build
 procedure. Do not dispatch a stage again when its automatic successor is already
