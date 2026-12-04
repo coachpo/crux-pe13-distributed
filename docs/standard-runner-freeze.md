@@ -100,8 +100,7 @@ outputs before deriving a key; matching task names or Git commits alone are not
 cache evidence. No build scalar or consumed source value is normalized away.
 
 The execution digest covers implementation/policy, excluding the two generated
-source-lock JSON documents and the release-only TWRP pin
-`config/twrp-recovery.json`, which no native task reads. Their effective source contents remain hashed in
+source-lock JSON documents. Their effective source contents remain hashed in
 each audited descriptor. A marker-only lock update therefore does not itself
 invalidate unrelated task keys; tasks that consume changed marker/build data
 still miss. The kernel owner gets a per-execution nonreuse value because current
@@ -131,7 +130,7 @@ The approved automatic fallback is one same-pin forced-cold compile after a
 typed compile/assembly/preflight **content-validation** failure that records
 actual reused tasks. It preserves admitted build/source/code inputs, marks the
 original compile execution and cannot retry an already cold execution again.
-Transport/API errors, an invalid TWRP pin and Release publication errors do not
+Transport/API errors and Release publication errors do not
 qualify; cancellation must not dispatch a replacement chain. This is not a blanket
 nightly retry policy. A manual forced-cold control is not evidence that an actual
 typed-failure retry occurred.
@@ -467,9 +466,8 @@ the admission checks.
 Compile automatically dispatches assembly; assembly automatically dispatches
 `release.yml` with `operation=release`. Release verifies the successful
 compile and assembly, hashes the exact OTA and compares it with its compile
-export and the published checksum. It attaches only that OTA, the checksum
-and the standalone `recovery.img` pinned by tag, asset name, size and SHA-256
-in `config/twrp-recovery.json`. A missing pin blocks publication.
+export and the published checksum. It attaches only that OTA and the checksum. The standalone TWRP
+`recovery.img` is published by the TWRP project, not by this chain.
 
 Assembly confirms the Crux metadata and updater-script write contract,
 checks the AOSP testkey certificate and whole-file signature, and compares

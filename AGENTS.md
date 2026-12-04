@@ -12,9 +12,9 @@
   reuse; ccache stays off.
 - Nightly pins changed sources as `github-actions[bot]` and dispatches freeze
   through Release. Assembly verifies the original testkey-signed OTA. Release
-  binds it to the successful Actions compile and includes the byte-verified
-  `recovery.img` from `config/twrp-recovery.json`. An unfilled pin blocks release.
-  The OTA never writes Recovery or repartitions the device.
+  binds it to the successful Actions compile and attaches only the OTA and its
+  checksum; the standalone TWRP is released by its own project. The OTA never
+  writes Recovery or repartitions the device.
 - Assistants need owner authorization to push, dispatch, publish or change
   repository settings. Installation is separate from Release.
 - Before a B build, use `local/check_local_source.py` against the intended source

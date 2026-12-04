@@ -54,7 +54,7 @@ LOCAL diagnostic outputs must never become A build or publication inputs.
 | Prepare | `freeze-standard.yml` uses `config/cloud-source-manifest.json` and its pinned projects, patches and toolchains to create a fresh Soong/Kati graph. `prepare-standard.yml` indexes, slices and audits the cold input closure without compressing a capsule for every shard. The registry binds the current plan and each audited input descriptor. |
 | Compile | `build-standard.yml` admits the current graph/index/registry and creates `cloud-build-context`. Actual dependency waves, admitted against `config/cloud-sharding-profile.json`, resolve each task only after its real predecessor outputs are known. A verified hit is adopted with original native provenance and a current-execution receipt; only a miss materializes a verified current capsule and runs native compilation. The summary validates every declared workflow slot, current receipt and original native output binding. |
 | Assemble and verify | `assemble-standard.yml` admits same-run producer archives, verifies the OTA metadata, device assertion, writes, testkey signature, actual image bytes and privacy scan, then retains the unchanged OTA, checksum and receipt as an Actions artifact. |
-| Release | `release.yml` binds the OTA to its successful compile and assembly, then verifies `recovery.img` against `config/twrp-recovery.json`. It can preflight without Release writes, stage a draft or publish a complete release `crux-pe13-<build>-v<n>`, marked as the latest release. |
+| Release | `release.yml` binds the OTA to its successful compile and assembly. It can preflight without Release writes, stage a draft or publish a complete release `crux-pe13-<build>-v<n>`, marked as the latest release. |
 
 A failed stage, dispatch or nightly check opens the issue `PE13 cloud build
 <build> failed`, assigned to the owner, or comments on it if it is open. Re-run
@@ -65,8 +65,7 @@ entry); do not continue new code against older prepared stage artifacts.
 Verified source-layer reuse is governed by its byte contracts.
 
 The execution digest covers `scripts/*.py`, `.github/workflows/*.yml`,
-`.github/actions/**` and `config/*.json` except the source lock and the
-release-only TWRP pin `config/twrp-recovery.json`: changing any of
+`.github/actions/**` and `config/*.json` except the source lock: changing any of
 them makes every native task a miss on the next chain, a cold compile; duration depends on the admitted graph. Keep tools that A does not run out of those paths.
 
 ## Native-shard reuse
@@ -97,15 +96,16 @@ OTA stay on the same task because Android's OTA recipe reads the extracted
 staging tree. The kernel remains a separate atomic unit.
 
 Only a typed compile/assembly/preflight content-validation failure after actual
-reuse qualifies for one same-pin cold retry. Transport, a missing or invalid TWRP pin, publication and
+reuse qualifies for one same-pin cold retry. Transport, publication and
 cancellation do not. Forced-cold executions cannot loop into another automatic
 retry. See the [operation guide](docs/standard-runner-freeze.md) for stage
 recovery, input reuse, expiry rules and release checks.
 
 ## OTA and installation
 
-A release carries `aosp_crux-ota-<build>.zip`, its `.sha256` and the
-standalone TWRP `recovery.img`. Each release is validated on the host by the
+A release carries `aosp_crux-ota-<build>.zip` and its `.sha256`. The
+standalone TWRP `recovery.img` is published separately in the
+[TWRP project's Releases](https://github.com/coachpo/android_device_xiaomi_crux_twrp/releases). Each release is validated on the host by the
 chain; releases are not tested on a device one by one. The OTA updates system,
 vendor, boot, dtbo and vbmeta; it does not write recovery, firmware or user
 data. For every install, including a later release, restore the official

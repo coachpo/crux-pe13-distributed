@@ -9,8 +9,7 @@ Do not use these images on another model.
 ## Building
 
 - **A (GitHub Actions):** follow the [hosted operation guide](standard-runner-freeze.md).
-  The initial OTA release needs the device/fork pins for this product and the
-  standalone-TWRP pin described below.
+  The initial OTA release needs the device/fork pins for this product.
 - **B (OrbStack):** follow the [local build guide](../local/README.md). Prepare a
   case-sensitive Ubuntu 22.04 amd64 VM, Python, the Android host tools and
   Btrfs for the managed cache. Get the two locked private snapshot archives or
@@ -94,8 +93,10 @@ and source-run provenance independently.
 that the bootloader is unlocked, the official Crux partition table is
 restored, and compatible stock firmware is installed. A phone using a modified
 partition table must be restored to the official layout separately before
-using this OTA. In stock ABL fastboot, flash the verified standalone TWRP to
-`recovery` (the OTA never overwrites it), then boot TWRP. In TWRP select
+using this OTA. In stock ABL fastboot, flash the standalone TWRP `recovery.img` from the
+[TWRP project's Releases](https://github.com/coachpo/android_device_xiaomi_crux_twrp/releases),
+checked against the SHA-256 in its release notes, to `recovery` (the OTA never
+overwrites it), then boot TWRP. In TWRP select
 **Wipe → Format Data** (this erases user data and resets metadata), then
 install the OTA from TWRP Install or ADB Sideload. Do not reboot into an
 unrelated system between formatting and installation. Installing an OTA over
@@ -105,12 +106,3 @@ Do not downgrade the boot image's OS patch level: Keymaster rejects keys
 created at a higher level. For recovery use the verified TWRP backups and
 compatible retained OTA/recovery images, or restore verified official Crux
 firmware separately. Host checks on a ZIP do not establish device acceptance.
-
-## Recovery pin for A
-
-Publish an attested `recovery.img` from the [TWRP project](https://github.com/coachpo/android_device_xiaomi_crux_twrp)
-at the PE kernel pin. Fill `config/twrp-recovery.json` with the exact
-`release_tag`, asset `name`, integer `bytes` and SHA-256 hex `sha256`. The file
-is not a latest-release lookup: missing or mismatched values block publication.
-Verify the successful compile/assembly lineage and run read-only release
-`preflight` before any manual draft/publish operation.

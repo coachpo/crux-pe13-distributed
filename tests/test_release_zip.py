@@ -1,7 +1,6 @@
 import contextlib
 from copy import deepcopy
 import io
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -85,7 +84,7 @@ class ReleaseZipTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.staged = Path(work.name)
         self.assets = {}
-        for name in ("aosp_crux-ota-2026110303.zip", "aosp_crux-ota-2026110303.zip.sha256", "recovery.img"):
+        for name in ("aosp_crux-ota-2026110303.zip", "aosp_crux-ota-2026110303.zip.sha256"):
             path = self.staged / name
             path.write_bytes(f"verified asset: {name}\n".encode())
             self.assets[name] = {"size": path.stat().st_size, "digest": "sha256:" + sha256(path)}
@@ -120,10 +119,10 @@ class ReleaseZipTests(unittest.TestCase):
             verify.assert_not_called()
 
     def test_interrupted_draft_resumes_missing_assets_only(self):
-        self.api.fail_asset = "recovery.img"
+        self.api.fail_asset = "aosp_crux-ota-2026110303.zip.sha256"
         with self.assertRaisesRegex(OSError, "interrupted upload"):
             self.deliver("draft")
-        later = {"recovery.img"}
+        later = {"aosp_crux-ota-2026110303.zip.sha256"}
         self.assertEqual(set(self.api.assets), set(self.assets) - later)
         self.api.writes.clear()
         self.assertEqual(self.deliver("preflight")["missing"], sorted(later))
@@ -205,6 +204,7 @@ class ReleaseZipTests(unittest.TestCase):
     def test_release_body_ends_with_the_source_marker_line(self):
         body = release_zip.release_body(self.source)
         self.assertIn("**Format Data**", body)
+        self.assertIn(f"]({release_zip.TWRP_RELEASES})", body)
         # next_tag and verify_release find the release by this line.
         self.assertEqual(body.splitlines()[-1], release_zip.provenance(self.source))
 
@@ -224,38 +224,16 @@ class ReleaseZipTests(unittest.TestCase):
                          ["create"] + ["upload"] * len(self.assets) + ["publish"])
         self.assertFalse(self.api.release["draft"])
 
-    def test_unpinned_twrp_is_rejected_without_fetching(self):
-        with TemporaryDirectory() as directory:
-            pin = Path(directory) / "pin.json"
-            pin.write_text(json.dumps({"schema_version": 1, "release_tag": None, "name": "recovery.img",
-                                       "bytes": None, "sha256": None}))
-            opener = mock.Mock()
-            with self.assertRaisesRegex(release_zip.ReleaseError, "No valid standalone TWRP Release pin"):
-                release_zip.fetch_twrp(directory, pin, opener)
-            opener.assert_not_called()
-
-    def test_twrp_requires_tag_asset_byte_count_and_hash(self):
-        expected = b"fixture recovery"
+    def test_staging_holds_only_the_assembly_ota_and_its_checksum(self):
         with TemporaryDirectory() as directory:
             directory = Path(directory)
-            pin = directory / "pin.json"
-            pin.write_text(json.dumps({"schema_version": 1, "release_tag": "twrp-crux-fixture",
-                "name": "recovery.img", "bytes": len(expected), "sha256": hashlib.sha256(expected).hexdigest()}))
-            for index, (body, error) in enumerate(((expected, None), (expected[:-1], "truncated"),
-                    (expected + b"x", "expected size"), (b"x" + expected[1:], "wrong SHA-256"))):
-                with self.subTest(error=error):
-                    dest = directory / str(index)
-                    dest.mkdir()
-                    opener = mock.Mock(return_value=io.BytesIO(body))
-                    if error:
-                        with self.assertRaisesRegex(release_zip.ReleaseError, error):
-                            release_zip.fetch_twrp(dest, pin, opener)
-                    else:
-                        self.assertEqual(release_zip.fetch_twrp(dest, pin, opener).read_bytes(), expected)
-                    self.assertEqual(opener.call_args.args[0].full_url,
-                        "https://github.com/coachpo/android_device_xiaomi_crux_twrp/releases/download/"
-                        "twrp-crux-fixture/recovery.img")
-                    self.assertNotIn("Authorization", opener.call_args.args[0].headers)
+            ota = directory / "aosp_crux-ota-2026110303.zip"
+            ota.write_bytes(b"ota")
+            ota.with_name(ota.name + ".sha256").write_text(sha256(ota) + "  " + ota.name + "\n")
+            staged, assets = release_zip.stage_assets(SimpleNamespace(ota=ota), directory)
+            self.assertEqual(sorted(path.name for path in staged.iterdir()), sorted(assets))
+            self.assertEqual(sorted(assets), [ota.name, ota.name + ".sha256"])
+            self.assertEqual(assets[ota.name], {"size": 3, "digest": "sha256:" + sha256(staged / ota.name)})
 
     def test_only_verified_reuse_content_failures_create_preflight_retry_evidence(self):
         with TemporaryDirectory() as directory:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preflight, stage or publish the verified Crux OTA and pinned standalone TWRP."""
+"""Preflight, stage or publish the verified Crux OTA."""
 
 import argparse
 import json
@@ -9,17 +9,14 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from release_source import (ReuseContentError, SourceError, assembly_build, parse_tag, repository,
                             sha256, verify_source)
 
 
 RELEASE_TARGET = "main"
-ROOT = Path(__file__).resolve().parents[1]
-TWRP = ROOT / "config/twrp-recovery.json"
-TWRP_REPOSITORY = "coachpo/android_device_xiaomi_crux_twrp"
+TWRP_RELEASES = "https://github.com/coachpo/android_device_xiaomi_crux_twrp/releases"
 
 
 class ReleaseError(RuntimeError):
@@ -62,39 +59,14 @@ class Releases:
         return json.loads(result.stdout)
 
 
-def fetch_twrp(directory, pin_path=None, opener=None):
-    """Fetch the tagged public TWRP image; confirm the exact byte count and hash."""
-    pin = json.loads(Path(pin_path or TWRP).read_text())
-    require(pin.get("schema_version") == 1 and pin.get("name") == "recovery.img"
-            and re.fullmatch(r"twrp-crux-[A-Za-z0-9._-]+", pin.get("release_tag") or "")
-            and type(pin.get("bytes")) is int and 0 < pin["bytes"] <= 128 * 1024**2
-            and re.fullmatch(r"[a-f0-9]{64}", pin.get("sha256") or ""),
-            "No valid standalone TWRP Release pin in config/twrp-recovery.json")
-    path = Path(directory) / pin["name"]
-    url = (f"https://github.com/{TWRP_REPOSITORY}/releases/download/"
-           f"{quote(pin['release_tag'], safe='')}/{quote(pin['name'], safe='')}")
-    request = urllib.request.Request(url, headers={"User-Agent": "crux-release-ota"})
-    with (opener or urllib.request.urlopen)(request, timeout=300) as response, path.open("xb") as output:
-        remaining = pin["bytes"]
-        while remaining:
-            block = response.read(min(remaining, 4 << 20))
-            require(bool(block), "The pinned TWRP download is truncated")
-            output.write(block)
-            remaining -= len(block)
-        require(not response.read(1), "The pinned TWRP download exceeds the expected size")
-    require(sha256(path) == pin["sha256"], "The pinned TWRP download has the wrong SHA-256")
-    return path
-
-
-def stage_assets(source, directory, twrp_fetch=fetch_twrp):
-    """Stage byte-identical assembly assets and the pinned TWRP image."""
+def stage_assets(source, directory):
+    """Stage the byte-identical assembly OTA and its checksum."""
     staged = Path(directory) / "assets"
     staged.mkdir()
     ota = source.ota
     checksum = ota.with_name(ota.name + ".sha256")
     for path in (ota, checksum):
         path.rename(staged / path.name)
-    twrp_fetch(staged)
     return staged, {path.name: {"size": path.stat().st_size, "digest": "sha256:" + sha256(path)}
                     for path in sorted(staged.iterdir())}
 
@@ -109,8 +81,9 @@ def release_body(source):
     return (
         "Crux PE13 full non-A/B OTA (`aosp_crux-userdebug`) for Xiaomi Mi 9 Pro 5G (crux), "
         "built by GitHub Actions.\n\n"
-        "**Install:** stock ABL, official partition table, the attached TWRP `recovery.img` in "
-        "`recovery`. Every install, including an upgrade, starts with **Format Data** in TWRP; "
+        "**Install:** stock ABL, official partition table, the standalone Crux TWRP "
+        f"`recovery.img` from its [Releases]({TWRP_RELEASES}) in `recovery`. "
+        "Every install, including an upgrade, starts with **Format Data** in TWRP; "
         "installing over existing data is not tested. The OTA does not overwrite TWRP. "
         f"[Installation guide](https://github.com/{repository()}/blob/main/docs/guide.md#installing).\n\n"
         "**Verify:** check the OTA against its `.sha256`. The public AOSP testkey signature checks "

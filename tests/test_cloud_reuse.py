@@ -90,14 +90,13 @@ class InputIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'generated exemptions'):
             self.identity()
 
-    def test_execution_identity_tracks_implementation_not_source_lock_marker_or_twrp_pin(self):
+    def test_execution_identity_tracks_implementation_not_source_lock_or_marker(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for name, text in {'scripts/worker.py': 'implementation',
                                '.github/workflows/build.yml': 'workflow',
                                'config/runtime.json': '{}',
                                'config/cloud-source-manifest.json': '{"pin":"old"}',
-                               'config/twrp-recovery.json': '{"sha256":null}',
                                'config/source-patches/marker.patch': 'marker 50'}.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -105,7 +104,6 @@ class InputIdentityTests(unittest.TestCase):
             original = reuse.execution_digest(root)
             (root / 'config/cloud-source-manifest.json').write_text('{"pin":"new"}')
             (root / 'config/source-patches/marker.patch').write_text('marker 51')
-            (root / 'config/twrp-recovery.json').write_text('{"sha256":"new"}')
             self.assertEqual(reuse.execution_digest(root), original)
             for name in ('scripts/worker.py', '.github/workflows/build.yml', 'config/runtime.json'):
                 with self.subTest(name=name):

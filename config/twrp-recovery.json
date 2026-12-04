@@ -1,7 +1,0 @@
-{
-  "schema_version": 1,
-  "release_tag": "twrp-crux-3.7.1_12-66c9e0a",
-  "name": "recovery.img",
-  "bytes": 134217728,
-  "sha256": "bcf5f28a0742cd7eeabd8db3a7e1c9248291038b4dcb97e103c52011368d8b6c"
-}
