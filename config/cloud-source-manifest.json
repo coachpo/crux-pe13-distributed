@@ -5261,8 +5261,8 @@
     },
     {
       "path": "hardware/interfaces",
-      "revision": "57ab8dbd9116aef3d9968de0c09677232ad2112c",
-      "url": "https://github.com/PixelExperience/hardware_interfaces"
+      "revision": "69f9e5c6532bf23db009c04657d865ff0b632f8f",
+      "url": "https://github.com/coachpo/crux-pe13-hardware-interfaces"
     },
     {
       "path": "hardware/invensense",

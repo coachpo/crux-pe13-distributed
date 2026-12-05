@@ -41,6 +41,7 @@ TRACKED = {
     "frameworks/base": "crux-pe13-baseline",
     "art": "crux-pe13-baseline",
     "hardware/qcom-caf/sm8150/display": "crux-pe13-baseline",
+    "hardware/interfaces": "crux-pe13-baseline",
     "system/core": "crux-pe13-baseline",
     "packages/modules/adb": "crux-pe13-baseline",
     "vendor/aosp": "crux-pe13-baseline",

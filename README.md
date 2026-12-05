@@ -28,9 +28,9 @@ The entire path uses public-repository standard `ubuntu-22.04` runners.
 Manual dispatch of `nightly.yml` forces a complete build even with no changes,
 but does not start a duplicate while another chain is active. It allocates the
 build number and marker just like the scheduled entry. `scripts/nightly.py`'s
-`TRACKED` table names the explicit branches of the ten maintained ROM forks:
-device, vendor blobs, kernel, recovery, frameworks, ART, display, system/core,
-ADB and vendor/aosp. Make is fixed at official `0189aa1e52e4461d6bfd9976f6d602e23738b34c`
+`TRACKED` table names the explicit branches of the eleven maintained ROM forks:
+device, vendor blobs, kernel, recovery, frameworks, ART, display, the Wi-Fi HAL
+in hardware/interfaces, system/core, ADB and vendor/aosp. Make is fixed at official `0189aa1e52e4461d6bfd9976f6d602e23738b34c`
 and build-tools at official `7d311e630d48dcd46e6036e34e4d588bd9c064c9`, with
 their expected trees. Other upstream projects stay pinned; the two private
 snapshot inputs keep their separate identity checks. A repository
