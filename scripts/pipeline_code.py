@@ -9,7 +9,8 @@ import argparse
 import json
 import os
 import re
-import subprocess
+
+import cloud_layers
 
 
 class PipelineCodeError(RuntimeError):
@@ -17,8 +18,10 @@ class PipelineCodeError(RuntimeError):
 
 
 def api(endpoint):
-    result = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True, check=True)
-    return json.loads(result.stdout)
+    # The shared transport retries transient HTTP, connection and rate-limit
+    # failures, so one dropped read does not stop the build chain.
+    payload, _ = cloud_layers._request(f"{cloud_layers.API}/{endpoint}", os.environ["GH_TOKEN"])
+    return json.loads(payload)
 
 
 def verify(repository, execution_sha, runs):
@@ -44,7 +47,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         runs = verify(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"], args.run)
-    except (KeyError, PipelineCodeError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+    except (KeyError, RuntimeError, OSError, ValueError) as error:
         parser.exit(1, f"pipeline code: {error}\n")
     print(json.dumps({"execution_sha": os.environ["GITHUB_SHA"], "upstream_runs": runs}))
     return 0

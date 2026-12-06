@@ -1,6 +1,6 @@
+import io
 import json
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -35,12 +35,23 @@ class PipelineCodeTests(unittest.TestCase):
                     pipeline_code.verify("owner/repo", sha, runs)
                 api.assert_not_called()
 
-    def test_api_reads_the_run_using_gh_without_mutating_it(self):
-        response = subprocess.CompletedProcess([], 0, json.dumps({"head_sha": "a" * 40}), "")
-        with mock.patch.object(pipeline_code.subprocess, "run", return_value=response) as run:
+    def test_api_reads_the_run_through_the_shared_retry_transport(self):
+        payload = json.dumps({"head_sha": "a" * 40}).encode()
+        with mock.patch.dict(pipeline_code.os.environ, {"GH_TOKEN": "token"}), \
+                mock.patch.object(pipeline_code.cloud_layers, "_request", return_value=(payload, {})) as request:
             self.assertEqual(pipeline_code.api("repos/owner/repo/actions/runs/12"), {"head_sha": "a" * 40})
-        run.assert_called_once_with(["gh", "api", "repos/owner/repo/actions/runs/12"],
-                                    capture_output=True, text=True, check=True)
+        request.assert_called_once_with("https://api.github.com/repos/owner/repo/actions/runs/12", "token")
+
+    def test_exhausted_transport_failure_exits_with_its_reason(self):
+        environment = {"GH_TOKEN": "token", "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "a" * 40}
+        failure = RuntimeError("GitHub API request failed (502) after 5 transient retries: busy")
+        with mock.patch.dict(pipeline_code.os.environ, environment), \
+                mock.patch.object(pipeline_code.cloud_layers, "_request", side_effect=failure), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(SystemExit) as exit_:
+                pipeline_code.main(["--run", "12"])
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("(502) after 5 transient retries", stderr.getvalue())
 
 
 if __name__ == "__main__":
