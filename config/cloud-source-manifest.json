@@ -5411,12 +5411,12 @@
     },
     {
       "path": "hardware/qcom-caf/sm8150/audio",
-      "revision": "c24e442da6a7cf078f725c5e03d2c84b66cfa322",
-      "url": "https://github.com/PixelExperience/hardware_qcom-caf_sm8150_audio"
+      "revision": "15a9f7d9e41130b429de3251de9c3af40465ab84",
+      "url": "https://github.com/coachpo/crux-pe13-caf-audio"
     },
     {
       "path": "hardware/qcom-caf/sm8150/display",
-      "revision": "81810db0ba598f3a0b1892e0bf82f38d23a20f7f",
+      "revision": "4f61871f7c3997c92513260ba144dafdcec534ab",
       "url": "https://github.com/coachpo/crux-pe13-caf-display"
     },
     {
@@ -5516,8 +5516,8 @@
     },
     {
       "path": "hardware/qcom-caf/wlan",
-      "revision": "5cfdd6eb973e9ae479fe5875369b56dcadda034c",
-      "url": "https://github.com/PixelExperience/hardware_qcom-caf_wlan"
+      "revision": "644cbd53702cb38df19e3745ee63b28bc998c1de",
+      "url": "https://github.com/coachpo/crux-pe13-caf-wlan"
     },
     {
       "path": "hardware/qcom/audio",
