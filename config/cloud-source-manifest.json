@@ -1716,11 +1716,11 @@
       "url": "https://github.com/PixelExperience/device_qcom_sepolicy_vndr-legacy-um"
     },
     {
-      "expected_tree": "3529410885f5f35ca67007bd44bae4da341c72d2",
+      "expected_tree": "4252292c615a4030ed80b1b8e7cf6bfb2c8bc0cf",
       "patches": [
         {
-          "path": "config/source-patches/device-crux-dev-marker-2026120950.patch",
-          "sha256": "43abfd09b14bb8772a4de56aac1084a36778366001981e20e307a63583a3a06e"
+          "path": "config/source-patches/device-crux-dev-marker-2026121050.patch",
+          "sha256": "6021c9be44459567f9b2dffdd5049843699c8b549e14c038b0d4b8e26ccf1fd0"
         }
       ],
       "path": "device/xiaomi/crux",
